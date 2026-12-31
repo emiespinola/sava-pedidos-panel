@@ -1,6 +1,7 @@
 const SUPABASE_URL = 'https://msxkucpvnjffzuuvzqnd.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_tZxKF30euHjKEkZqTgtvrA_9P_DvSJD';
 const THEME_KEY = 'sava_panel_theme_v1';
+const WA_SENT_KEY = 'sava_wa_sent_v1';
 
 const STATUS_ORDER = ['nuevo', 'preparando', 'listo', 'en_camino', 'entregado'];
 const STATUS_LABELS = {
@@ -26,6 +27,8 @@ const state = {
   activeStatus: 'nuevo',
   search: '',
   openIds: new Set(),
+  waSent: loadWaSent(),
+  pendingWa: null,
   realtimeChannel: null,
   audioCtx: null,
   toastTimer: null
@@ -53,8 +56,43 @@ const els = {
   countListo: document.getElementById('countListo'),
   countEnCamino: document.getElementById('countEnCamino'),
   countEntregado: document.getElementById('countEntregado'),
+  modalBackdrop: document.getElementById('modalBackdrop'),
+  modalWaConfirm: document.getElementById('modalWaConfirm'),
+  waModalCopy: document.getElementById('waModalCopy'),
+  btnCancelWaResend: document.getElementById('btnCancelWaResend'),
+  btnConfirmWaResend: document.getElementById('btnConfirmWaResend'),
   toast: document.getElementById('toast')
 };
+
+function loadWaSent() {
+  try {
+    const obj = JSON.parse(localStorage.getItem(WA_SENT_KEY));
+    return obj && typeof obj === 'object' ? obj : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveWaSent() {
+  try {
+    localStorage.setItem(WA_SENT_KEY, JSON.stringify(state.waSent));
+  } catch {
+    // Sin bloqueo si storage está lleno
+  }
+}
+
+function getWaKey(orderId, status) {
+  return `${orderId}:${status}`;
+}
+
+function hasSentWaForStatus(orderId, status) {
+  return Boolean(state.waSent[getWaKey(orderId, status)]);
+}
+
+function markWaSentForStatus(orderId, status) {
+  state.waSent[getWaKey(orderId, status)] = Date.now();
+  saveWaSent();
+}
 
 function showToast(msg) {
   if (!els.toast) return;
@@ -128,25 +166,68 @@ function buildWaStatusMessage(order) {
     || String(order.entrega || '').toLowerCase().includes('envio');
 
   switch (order.estado) {
+    case 'nuevo':
+      return `¡Hola ${name}! Recibimos tu pedido ${code} en Carnes y Mariscos Sava y en breve lo preparamos.`;
     case 'preparando':
-      return `¡Hola ${name}! Te escribimos de Carnes y Mariscos Sava. Ya empezamos a preparar tu pedido ${code}. Cualquier duda te avisamos por acá.`;
+      return `De Carnes y Mariscos Sava: ya empezamos a preparar tu pedido ${code}. Cualquier duda te avisamos por acá.`;
     case 'listo':
       return isShipping
-        ? `¡Hola ${name}! De Carnes y Mariscos Sava: tu pedido ${code} ya está listo y armado. Enseguida sale para envío.`
-        : `¡Hola ${name}! De Carnes y Mariscos Sava: tu pedido ${code} ya está listo para retirar por Av. Perón 802, Muñiz.`;
+        ? `De Carnes y Mariscos Sava: tu pedido ${code} ya está listo y armado. Enseguida sale para envío.`
+        : `De Carnes y Mariscos Sava: tu pedido ${code} ya está listo para retirar por Av. Perón 802, Muñiz.`;
     case 'en_camino':
-      return `¡Hola ${name}! De Carnes y Mariscos Sava: tu pedido ${code} ya salió en camino hacia tu domicilio.`;
+      return `De Carnes y Mariscos Sava: tu pedido ${code} ya salió en camino hacia tu domicilio.`;
     case 'entregado':
-      return `¡Hola ${name}! De Carnes y Mariscos Sava: confirmamos la entrega de tu pedido ${code}. ¡Gracias por elegirnos!`;
+      return `De Carnes y Mariscos Sava: confirmamos la entrega de tu pedido ${code}. ¡Gracias por elegirnos!`;
     default:
-      return `¡Hola ${name}! Recibimos tu pedido ${code} en Carnes y Mariscos Sava y en breve lo preparamos.`;
+      return `Actualización de tu pedido ${code} en Carnes y Mariscos Sava.`;
   }
+}
+
+function buildWaUrl(order) {
+  const waPhone = normalizePhoneForWa(order?.cliente_telefono);
+  if (!waPhone) return '';
+  const waMsg = encodeURIComponent(buildWaStatusMessage(order));
+  return `https://wa.me/${waPhone}?text=${waMsg}`;
+}
+
+function openWaConfirmModal(order) {
+  state.pendingWa = order;
+  if (els.waModalCopy) {
+    const label = STATUS_LABELS[order.estado] || order.estado;
+    els.waModalCopy.textContent = `Ya enviaste un aviso de WhatsApp para el pedido ${order.codigo} (${order.cliente_nombre}) en el estado "${label}".`;
+  }
+  if (els.modalBackdrop) els.modalBackdrop.hidden = false;
+  if (els.modalWaConfirm) els.modalWaConfirm.hidden = false;
+}
+
+function closeWaConfirmModal() {
+  state.pendingWa = null;
+  if (els.modalWaConfirm) els.modalWaConfirm.hidden = true;
+  if (els.modalBackdrop) els.modalBackdrop.hidden = true;
+}
+
+function dispatchWaNotice(order) {
+  const url = buildWaUrl(order);
+  if (!url) {
+    showToast('Sin teléfono válido para WhatsApp');
+    return;
+  }
+  markWaSentForStatus(order.id, order.estado);
+  window.open(url, '_blank', 'noopener');
+  renderOrders();
+  showToast(`Aviso marcado en ${STATUS_LABELS[order.estado] || order.estado}`);
 }
 
 function getNextStatus(current) {
   const idx = STATUS_ORDER.indexOf(current);
   if (idx < 0 || idx >= STATUS_ORDER.length - 1) return null;
   return STATUS_ORDER[idx + 1];
+}
+
+function getPrevStatus(current) {
+  const idx = STATUS_ORDER.indexOf(current);
+  if (idx <= 0) return null;
+  return STATUS_ORDER[idx - 1];
 }
 
 // --- Tema claro / oscuro ---
@@ -304,7 +385,7 @@ function renderOrders() {
   const filtered = state.orders.filter(o => {
     if (o.estado !== state.activeStatus) return false;
     if (!q) return true;
-    const hay = `${o.codigo || ''} ${o.cliente_nombre || ''} ${o.cliente_telefono || ''} ${o.entrega || ''}`.toLowerCase();
+    const hay = `${o.codigo || ''} ${o.cliente_nombre || ''} ${o.cliente_telefono || ''} ${o.club_sava_telefono || ''} ${o.entrega || ''}`.toLowerCase();
     return hay.includes(q);
   });
 
@@ -320,14 +401,24 @@ function renderOrders() {
   els.ordersStack.innerHTML = filtered.map(order => {
     const isOpen = state.openIds.has(order.id);
     const nextStatus = getNextStatus(order.estado);
+    const prevStatus = getPrevStatus(order.estado);
     const waPhone = normalizePhoneForWa(order.cliente_telefono);
-    const waMsg = encodeURIComponent(buildWaStatusMessage(order));
-    const waHref = waPhone ? `https://wa.me/${waPhone}?text=${waMsg}` : '#';
+    const waAlreadySent = hasSentWaForStatus(order.id, order.estado);
     const isShipping = String(order.entrega || '').toLowerCase().includes('envío')
       || String(order.entrega || '').toLowerCase().includes('envio');
 
     const discountHtml = Number(order.descuento) > 0
       ? `<div class="order-summary-line"><span>Descuento</span><span>-${formatMoney(order.descuento)}</span></div>`
+      : '';
+
+    const clubPhone = String(order.club_sava_telefono || '').trim();
+    const clubBoxHtml = order.club_sava
+      ? `<div class="meta-box is-club">
+          <span class="meta-label">★ Club Sava — Teléfono del miembro</span>
+          <span class="meta-value" data-copy-phone="${escapeHtml(clubPhone || order.cliente_telefono || '')}" style="cursor:pointer;" title="Tocá para copiar">
+            ${escapeHtml(clubPhone || order.cliente_telefono || 'No indicado')} 📋
+          </span>
+        </div>`
       : '';
 
     return `
@@ -341,6 +432,7 @@ function renderOrders() {
               <span>${escapeHtml(formatHour(order.creado_en))} hs</span>
               <span class="badge badge-${escapeHtml(order.estado)}">${escapeHtml(STATUS_LABELS[order.estado] || order.estado)}</span>
               <span class="badge">${isShipping ? 'Envío' : 'Retiro'}</span>
+              ${order.club_sava ? '<span class="badge">★ Club</span>' : ''}
             </div>
           </div>
           <div class="order-pill-right">
@@ -357,7 +449,7 @@ function renderOrders() {
                 <span class="meta-value">${escapeHtml(order.codigo)} · ${escapeHtml(formatHour(order.creado_en))}</span>
               </div>
               <div class="meta-box">
-                <span class="meta-label">Teléfono</span>
+                <span class="meta-label">Teléfono cliente</span>
                 <span class="meta-value" data-copy-phone="${escapeHtml(order.cliente_telefono || '')}" style="cursor:pointer;" title="Tocá para copiar">
                   ${escapeHtml(order.cliente_telefono || '-')} 📋
                 </span>
@@ -367,9 +459,10 @@ function renderOrders() {
                 <span class="meta-value">${escapeHtml(order.entrega || '-')}</span>
               </div>
               <div class="meta-box">
-                <span class="meta-label">Pago / Club Sava</span>
-                <span class="meta-value">${escapeHtml(order.pago || '-')}${order.club_sava ? ' · ★ Club' : ''}</span>
+                <span class="meta-label">Pago</span>
+                <span class="meta-value">${escapeHtml(order.pago || '-')}</span>
               </div>
+              ${clubBoxHtml}
             </div>
 
             <div class="order-items-box">
@@ -387,24 +480,35 @@ function renderOrders() {
             </div>
 
             <div class="order-actions">
+              <div class="order-state-row">
+                <button
+                  type="button"
+                  class="btn-secondary"
+                  data-set-status-id="${escapeHtml(order.id)}"
+                  data-target-status="${escapeHtml(prevStatus || '')}"
+                  ${prevStatus ? '' : 'disabled'}
+                  title="Regresar a ${escapeHtml(prevStatus ? STATUS_LABELS[prevStatus] : '')}"
+                >
+                  ← Anterior
+                </button>
+                <button
+                  type="button"
+                  class="btn-primary"
+                  data-set-status-id="${escapeHtml(order.id)}"
+                  data-target-status="${escapeHtml(nextStatus || '')}"
+                  ${nextStatus ? '' : 'disabled'}
+                >
+                  ${escapeHtml(NEXT_STATUS_LABELS[order.estado] || 'Entregado ✓')}
+                </button>
+              </div>
               <button
                 type="button"
-                class="btn-primary"
-                data-advance-id="${escapeHtml(order.id)}"
-                data-next-status="${escapeHtml(nextStatus || '')}"
-                ${nextStatus ? '' : 'disabled'}
+                class="btn-wa ${waAlreadySent ? 'is-sent' : ''}"
+                data-wa-order-id="${escapeHtml(order.id)}"
+                ${waPhone ? '' : 'disabled'}
               >
-                ${escapeHtml(NEXT_STATUS_LABELS[order.estado] || 'Entregado ✓')}
+                ${waAlreadySent ? '✓ Avisado por WhatsApp (reenviar)' : 'Avisar WhatsApp'}
               </button>
-              <a
-                href="${escapeHtml(waHref)}"
-                target="_blank"
-                rel="noopener"
-                class="btn-wa"
-                ${waPhone ? '' : 'aria-disabled="true" onclick="return false;"'}
-              >
-                Avisar WhatsApp
-              </a>
             </div>
           </div>
         </div>
@@ -413,24 +517,25 @@ function renderOrders() {
   }).join('');
 }
 
-async function advanceOrderStatus(orderId, nextStatus) {
-  if (!nextStatus) return;
+async function updateOrderStatus(orderId, targetStatus) {
+  if (!targetStatus) return;
 
   const { error } = await sbClient
     .from('pedidos')
-    .update({ estado: nextStatus })
+    .update({ estado: targetStatus })
     .eq('id', orderId);
 
   if (error) {
     console.error(error);
     showToast('No se pudo actualizar el estado');
+    renderOrders();
     return;
   }
 
-  state.orders = state.orders.map(o => (o.id === orderId ? { ...o, estado: nextStatus } : o));
+  state.orders = state.orders.map(o => (o.id === orderId ? { ...o, estado: targetStatus } : o));
   updateCounts();
   renderOrders();
-  showToast(`Pedido movido a ${STATUS_LABELS[nextStatus]}`);
+  showToast(`Pedido movido a ${STATUS_LABELS[targetStatus]}`);
 }
 
 // --- Gestos de deslizar / abrir píldoras ---
@@ -468,10 +573,22 @@ els.ordersStack?.addEventListener('click', e => {
     return;
   }
 
-  const advanceBtn = e.target.closest('[data-advance-id]');
-  if (advanceBtn) {
-    advanceBtn.disabled = true;
-    advanceOrderStatus(advanceBtn.dataset.advanceId, advanceBtn.dataset.nextStatus);
+  const waBtn = e.target.closest('[data-wa-order-id]');
+  if (waBtn) {
+    const order = state.orders.find(o => o.id === waBtn.dataset.waOrderId);
+    if (!order) return;
+    if (hasSentWaForStatus(order.id, order.estado)) {
+      openWaConfirmModal(order);
+    } else {
+      dispatchWaNotice(order);
+    }
+    return;
+  }
+
+  const statusBtn = e.target.closest('[data-set-status-id]');
+  if (statusBtn) {
+    statusBtn.disabled = true;
+    updateOrderStatus(statusBtn.dataset.setStatusId, statusBtn.dataset.targetStatus);
     return;
   }
 
@@ -482,6 +599,15 @@ els.ordersStack?.addEventListener('click', e => {
     else state.openIds.add(id);
     renderOrders();
   }
+});
+
+// --- Eventos modal aviso duplicado ---
+els.btnCancelWaResend?.addEventListener('click', closeWaConfirmModal);
+els.modalBackdrop?.addEventListener('click', closeWaConfirmModal);
+els.btnConfirmWaResend?.addEventListener('click', () => {
+  const order = state.pendingWa;
+  closeWaConfirmModal();
+  if (order) dispatchWaNotice(order);
 });
 
 // --- Eventos de interfaz ---
