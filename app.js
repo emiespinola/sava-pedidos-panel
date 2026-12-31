@@ -1,7 +1,6 @@
 const SUPABASE_URL = 'https://msxkucpvnjffzuuvzqnd.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_tZxKF30euHjKEkZqTgtvrA_9P_DvSJD';
 const THEME_KEY = 'sava_panel_theme_v1';
-const WA_SENT_KEY = 'sava_wa_sent_v1';
 
 const STATUS_ORDER = ['nuevo', 'preparando', 'listo', 'en_camino', 'entregado'];
 const STATUS_LABELS = {
@@ -27,7 +26,6 @@ const state = {
   activeStatus: 'nuevo',
   search: '',
   openIds: new Set(),
-  waSent: loadWaSent(),
   pendingWa: null,
   realtimeChannel: null,
   audioCtx: null,
@@ -63,36 +61,6 @@ const els = {
   btnConfirmWaResend: document.getElementById('btnConfirmWaResend'),
   toast: document.getElementById('toast')
 };
-
-function loadWaSent() {
-  try {
-    const obj = JSON.parse(localStorage.getItem(WA_SENT_KEY));
-    return obj && typeof obj === 'object' ? obj : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveWaSent() {
-  try {
-    localStorage.setItem(WA_SENT_KEY, JSON.stringify(state.waSent));
-  } catch {
-    // Sin bloqueo si storage está lleno
-  }
-}
-
-function getWaKey(orderId, status) {
-  return `${orderId}:${status}`;
-}
-
-function hasSentWaForStatus(orderId, status) {
-  return Boolean(state.waSent[getWaKey(orderId, status)]);
-}
-
-function markWaSentForStatus(orderId, status) {
-  state.waSent[getWaKey(orderId, status)] = Date.now();
-  saveWaSent();
-}
 
 function showToast(msg) {
   if (!els.toast) return;
@@ -175,7 +143,9 @@ function buildWaStatusMessage(order) {
         ? `De Carnes y Mariscos Sava: tu pedido ${code} ya está listo y armado. Enseguida sale para envío.`
         : `De Carnes y Mariscos Sava: tu pedido ${code} ya está listo para retirar por Av. Perón 802, Muñiz.`;
     case 'en_camino':
-      return `De Carnes y Mariscos Sava: tu pedido ${code} ya salió en camino hacia tu domicilio.`;
+      return isShipping
+        ? `De Carnes y Mariscos Sava: tu pedido ${code} ya salió en camino hacia tu domicilio.`
+        : `De Carnes y Mariscos Sava: ¡te estamos esperando! Tu pedido ${code} sigue listo para retirar por Av. Perón 802, Muñiz.`;
     case 'entregado':
       return `De Carnes y Mariscos Sava: confirmamos la entrega de tu pedido ${code}. ¡Gracias por elegirnos!`;
     default:
@@ -206,14 +176,27 @@ function closeWaConfirmModal() {
   if (els.modalBackdrop) els.modalBackdrop.hidden = true;
 }
 
-function dispatchWaNotice(order) {
+async function dispatchWaNotice(order) {
   const url = buildWaUrl(order);
   if (!url) {
     showToast('Sin teléfono válido para WhatsApp');
     return;
   }
-  markWaSentForStatus(order.id, order.estado);
+
   window.open(url, '_blank', 'noopener');
+
+  const { error } = await sbClient
+    .from('pedidos')
+    .update({ aviso_enviado: true })
+    .eq('id', order.id);
+
+  if (error) {
+    console.error(error);
+    showToast('No se pudo guardar el estado del aviso');
+    return;
+  }
+
+  state.orders = state.orders.map(o => (o.id === order.id ? { ...o, aviso_enviado: true } : o));
   renderOrders();
   showToast(`Aviso marcado en ${STATUS_LABELS[order.estado] || order.estado}`);
 }
@@ -403,7 +386,7 @@ function renderOrders() {
     const nextStatus = getNextStatus(order.estado);
     const prevStatus = getPrevStatus(order.estado);
     const waPhone = normalizePhoneForWa(order.cliente_telefono);
-    const waAlreadySent = hasSentWaForStatus(order.id, order.estado);
+    const waAlreadySent = Boolean(order.aviso_enviado);
     const isShipping = String(order.entrega || '').toLowerCase().includes('envío')
       || String(order.entrega || '').toLowerCase().includes('envio');
 
@@ -522,7 +505,7 @@ async function updateOrderStatus(orderId, targetStatus) {
 
   const { error } = await sbClient
     .from('pedidos')
-    .update({ estado: targetStatus })
+    .update({ estado: targetStatus, aviso_enviado: false })
     .eq('id', orderId);
 
   if (error) {
@@ -532,7 +515,9 @@ async function updateOrderStatus(orderId, targetStatus) {
     return;
   }
 
-  state.orders = state.orders.map(o => (o.id === orderId ? { ...o, estado: targetStatus } : o));
+  state.orders = state.orders.map(o =>
+    o.id === orderId ? { ...o, estado: targetStatus, aviso_enviado: false } : o
+  );
   updateCounts();
   renderOrders();
   showToast(`Pedido movido a ${STATUS_LABELS[targetStatus]}`);
@@ -577,7 +562,7 @@ els.ordersStack?.addEventListener('click', e => {
   if (waBtn) {
     const order = state.orders.find(o => o.id === waBtn.dataset.waOrderId);
     if (!order) return;
-    if (hasSentWaForStatus(order.id, order.estado)) {
+    if (Boolean(order.aviso_enviado)) {
       openWaConfirmModal(order);
     } else {
       dispatchWaNotice(order);
