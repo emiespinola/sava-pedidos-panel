@@ -12,7 +12,6 @@
 </head>
 <body>
   <!-- LOGIN DE MOSTRADOR (SUPABASE AUTH) -->
-   <!-- LOGIN DE MOSTRADOR (SUPABASE AUTH) -->
   <section id="loginView" class="login-shell" aria-label="Iniciar sesión en mostrador">
     <form id="loginForm" class="login-card glass">
       <div class="login-head">
@@ -124,6 +123,22 @@
         <span>ENTREGADO</span>
       </button>
     </nav>
+  </div>
+
+  <!-- MODAL ADVERTENCIA DE AVISO DUPLICADO -->
+  <div id="modalBackdrop" class="modal-backdrop" hidden></div>
+  <div id="modalWaConfirm" class="glass-modal glass" hidden role="dialog" aria-modal="true" aria-labelledby="waModalTitle">
+    <h2 id="waModalTitle" class="modal-title">Ya se avisó en este estado</h2>
+    <p id="waModalCopy" class="modal-copy">
+      Ya enviaste un aviso de WhatsApp para este pedido en el estado actual.
+    </p>
+    <div class="modal-tip">
+      Consejo: evitá mandar mensajes repetidos del mismo estado para no generar spam ni molestar al cliente. Si necesitás reenviarlo igual (por ejemplo, si no se abrió bien WhatsApp), podés hacerlo.
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btnCancelWaResend" class="btn-secondary">Cancelar</button>
+      <button type="button" id="btnConfirmWaResend" class="btn-wa">Enviar igual</button>
+    </div>
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
