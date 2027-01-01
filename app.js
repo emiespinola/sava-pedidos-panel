@@ -770,7 +770,7 @@ function renderOrders() {
               type="number"
               class="qty-input"
               style="width:94px;"
-              value="${escapeHtml(state.totalDraftByOrder[order.id] ?? Number(order.total) || 0)}"
+              value="${escapeHtml((state.totalDraftByOrder[order.id] ?? Number(order.total)) || 0)}"
               data-total-draft-order="${escapeHtml(order.id)}"
               aria-label="Nuevo monto total"
             />
