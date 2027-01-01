@@ -2,6 +2,7 @@ const SUPABASE_URL = 'https://msxkucpvnjffzuuvzqnd.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_tZxKF30euHjKEkZqTgtvrA_9P_DvSJD';
 const THEME_KEY = 'sava_panel_theme_v1';
 const TELEMETRY_KEY = 'sava_panel_telemetry_v1';
+const PAYMENT_KEY = 'sava_payment_settings_v1';
 
 const STATUS_ORDER = ['nuevo', 'preparando', 'listo', 'en_camino', 'entregado'];
 const STATUS_LABELS = {
@@ -20,16 +21,37 @@ const NEXT_STATUS_LABELS = {
   entregado: 'Entregado ✓'
 };
 
+const DEFAULT_PAYMENT_SETTINGS = {
+  alias: 'carnessava.mp',
+  cbu: '',
+  holder: 'Carnes y Mariscos Sava',
+  bank: 'Mercado Pago',
+  adjustmentNote: 'por pesaje exacto de balanza o disponibilidad de stock'
+};
+
 const sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+
+function todayIsoDate() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 const state = {
   orders: [],
   activeStatus: 'nuevo',
   viewMode: 'orders', // 'orders' | 'analytics'
+  analyticsRange: 'day', // 'day' | 'week' | 'month' | 'date'
+  analyticsDate: todayIsoDate(),
   summaryMode: false,
   search: '',
   openIds: new Set(),
+  requestPaymentByOrder: new Set(),
+  totalDraftByOrder: {},
   pendingWa: null,
+  paymentSettings: loadPaymentSettings(),
   telemetry: loadTelemetry(),
   realtimeChannel: null,
   audioCtx: null,
@@ -48,6 +70,7 @@ const els = {
   btnMenuToggle: document.getElementById('btnMenuToggle'),
   headerMenu: document.getElementById('headerMenu'),
   btnNavAnalytics: document.getElementById('btnNavAnalytics'),
+  btnNavPayments: document.getElementById('btnNavPayments'),
   btnToggleTheme: document.getElementById('btnToggleTheme'),
   themeLabel: document.getElementById('themeLabel'),
   btnLogout: document.getElementById('btnLogout'),
@@ -69,10 +92,54 @@ const els = {
   waModalCopy: document.getElementById('waModalCopy'),
   btnCancelWaResend: document.getElementById('btnCancelWaResend'),
   btnConfirmWaResend: document.getElementById('btnConfirmWaResend'),
+  modalPaymentSettings: document.getElementById('modalPaymentSettings'),
+  payAlias: document.getElementById('payAlias'),
+  payCbu: document.getElementById('payCbu'),
+  payHolder: document.getElementById('payHolder'),
+  payBank: document.getElementById('payBank'),
+  payAdjustmentNote: document.getElementById('payAdjustmentNote'),
+  btnCancelPayment: document.getElementById('btnCancelPayment'),
   toast: document.getElementById('toast')
 };
 
-// --- Telemetría local de tiempos y retrocesos ---
+// --- Configuración de pagos ---
+function loadPaymentSettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PAYMENT_KEY));
+    if (raw && typeof raw === 'object') {
+      return { ...DEFAULT_PAYMENT_SETTINGS, ...raw };
+    }
+  } catch {
+    // Ignorar error
+  }
+  return { ...DEFAULT_PAYMENT_SETTINGS };
+}
+
+function savePaymentSettings(next) {
+  state.paymentSettings = { ...DEFAULT_PAYMENT_SETTINGS, ...next };
+  try {
+    localStorage.setItem(PAYMENT_KEY, JSON.stringify(state.paymentSettings));
+  } catch {
+    // Sin bloqueo
+  }
+}
+
+function openPaymentModal() {
+  if (els.payAlias) els.payAlias.value = state.paymentSettings.alias || '';
+  if (els.payCbu) els.payCbu.value = state.paymentSettings.cbu || '';
+  if (els.payHolder) els.payHolder.value = state.paymentSettings.holder || '';
+  if (els.payBank) els.payBank.value = state.paymentSettings.bank || '';
+  if (els.payAdjustmentNote) els.payAdjustmentNote.value = state.paymentSettings.adjustmentNote || '';
+  if (els.modalBackdrop) els.modalBackdrop.hidden = false;
+  if (els.modalPaymentSettings) els.modalPaymentSettings.hidden = false;
+}
+
+function closePaymentModal() {
+  if (els.modalPaymentSettings) els.modalPaymentSettings.hidden = true;
+  if (els.modalBackdrop) els.modalBackdrop.hidden = true;
+}
+
+// --- Telemetría local ---
 function loadTelemetry() {
   try {
     const raw = JSON.parse(localStorage.getItem(TELEMETRY_KEY));
@@ -84,7 +151,7 @@ function loadTelemetry() {
       };
     }
   } catch {
-    // Ignorar errores de parseo
+    // Ignorar
   }
   return { firstNoticeMs: {}, stageTimestamps: {}, rollbacks: [] };
 }
@@ -98,8 +165,7 @@ function saveTelemetry() {
 }
 
 function recordFirstNotice(order) {
-  if (!order?.id) return;
-  if (state.telemetry.firstNoticeMs[order.id]) return;
+  if (!order?.id || state.telemetry.firstNoticeMs[order.id]) return;
   const created = new Date(order.creado_en || Date.now()).getTime();
   const elapsed = Math.max(0, Date.now() - (Number.isNaN(created) ? Date.now() : created));
   state.telemetry.firstNoticeMs[order.id] = elapsed;
@@ -142,6 +208,41 @@ function formatDuration(ms) {
   return `${h}h ${m}m`;
 }
 
+// --- Filtrado por rango/fecha para análisis ---
+function filterOrdersByRange(orders, range, anchorDateStr) {
+  const anchor = anchorDateStr ? new Date(`${anchorDateStr}T12:00:00`) : new Date();
+  if (Number.isNaN(anchor.getTime())) return orders;
+
+  return orders.filter(o => {
+    const d = new Date(o.creado_en || 0);
+    if (Number.isNaN(d.getTime())) return false;
+
+    if (range === 'day' || range === 'date') {
+      return (
+        d.getFullYear() === anchor.getFullYear() &&
+        d.getMonth() === anchor.getMonth() &&
+        d.getDate() === anchor.getDate()
+      );
+    }
+
+    if (range === 'week') {
+      const start = new Date(anchor);
+      const day = (start.getDay() + 6) % 7; // lunes = 0
+      start.setDate(start.getDate() - day);
+      start.setHours(0, 0, 0, 0);
+      const end = new Date(start);
+      end.setDate(end.getDate() + 7);
+      return d >= start && d < end;
+    }
+
+    if (range === 'month') {
+      return d.getFullYear() === anchor.getFullYear() && d.getMonth() === anchor.getMonth();
+    }
+
+    return true;
+  });
+}
+
 // --- Funciones de análisis ---
 function analyzeSales(orders) {
   const totalOrders = orders.length;
@@ -181,24 +282,19 @@ function analyzeExecutionTimes(orders, telemetry) {
   });
 
   const avg = arr => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
-
   return {
     avgFirstNotice: avg(firstNoticeVals),
     avgToPrep: avg(prepVals),
     avgPrepToReady: avg(readyVals),
-    avgTotalDelivery: avg(deliveryVals),
-    samples: firstNoticeVals.length + deliveryVals.length
+    avgTotalDelivery: avg(deliveryVals)
   };
 }
 
 function analyzeRollbacks(orders, telemetry) {
-  const list = Array.isArray(telemetry.rollbacks) ? telemetry.rollbacks : [];
-  const byOrder = {};
-  list.forEach(r => {
-    byOrder[r.codigo || r.id] = (byOrder[r.codigo || r.id] || 0) + 1;
-  });
+  const ids = new Set(orders.map(o => o.id));
+  const list = (Array.isArray(telemetry.rollbacks) ? telemetry.rollbacks : []).filter(r => ids.has(r.id));
   const rate = orders.length ? (list.length / orders.length) * 100 : 0;
-  return { count: list.length, rate, recent: list.slice(-5).reverse(), byOrder };
+  return { count: list.length, rate };
 }
 
 function analyzePaymentMethods(orders) {
@@ -214,43 +310,24 @@ function analyzePaymentMethods(orders) {
     .sort((a, b) => b.total - a.total);
 }
 
-function buildSmartSummaries(sales, statusDist, execTimes, rollbacks, payments) {
-  const summaries = [];
-
+function buildSmartSummaries(sales, statusDist, execTimes, rollbacks, payments, rangeLabel) {
   if (sales.totalOrders === 0) {
-    return ['Todavía no hay pedidos registrados para generar resúmenes.'];
+    return [`No hay pedidos registrados para el período (${rangeLabel}).`];
   }
-
-  summaries.push(
-    `Ventas: ${sales.totalOrders} pedidos por ${formatMoney(sales.totalRevenue)} (ticket promedio ${formatMoney(sales.avgTicket)}).`
-  );
-
-  summaries.push(
-    `Estados: ${statusDist.counts.entregado} entregados y ${statusDist.active} activos en mostrador (${statusDist.counts.nuevo} nuevos, ${statusDist.counts.listo} listos).`
-  );
-
-  if (execTimes.avgFirstNotice !== null || execTimes.avgTotalDelivery !== null) {
-    summaries.push(
-      `Tiempos: primer aviso promedio en ${formatDuration(execTimes.avgFirstNotice)} y entrega total en ${formatDuration(execTimes.avgTotalDelivery)}.`
-    );
-  } else {
-    summaries.push('Tiempos: los promedios de aviso y entrega se afinan a medida que operás cambios de estado en este dispositivo.');
-  }
-
-  if (rollbacks.count > 0) {
-    summaries.push(
-      `Retrocesos: se registraron ${rollbacks.count} vuelta(s) atrás (${rollbacks.rate.toFixed(1)}% del total). Revisá si hay confusiones entre Listo y En camino.`
-    );
-  } else {
-    summaries.push('Retrocesos: 0 pedidos retrocedieron de estado. Flujo limpio.');
-  }
-
+  const out = [
+    `Ventas (${rangeLabel}): ${sales.totalOrders} pedidos por ${formatMoney(sales.totalRevenue)} (ticket promedio ${formatMoney(sales.avgTicket)}).`,
+    `Estados: ${statusDist.counts.entregado} entregados y ${statusDist.active} activos (${statusDist.counts.nuevo} nuevos, ${statusDist.counts.listo} listos).`,
+    execTimes.avgFirstNotice !== null || execTimes.avgTotalDelivery !== null
+      ? `Tiempos: primer aviso en ${formatDuration(execTimes.avgFirstNotice)} y entrega total en ${formatDuration(execTimes.avgTotalDelivery)}.`
+      : 'Tiempos: se completan automáticamente al operar cambios de estado y avisos en el panel.',
+    rollbacks.count > 0
+      ? `Retrocesos: ${rollbacks.count} vuelta(s) atrás (${rollbacks.rate.toFixed(1)}%).`
+      : 'Retrocesos: 0 pedidos retrocedieron de estado.'
+  ];
   if (payments.length) {
-    const top = payments[0];
-    summaries.push(`Cobros: lidera ${top.method} con ${top.count} pedido(s) (${formatMoney(top.total)}).`);
+    out.push(`Cobros: lidera ${payments[0].method} con ${payments[0].count} pedido(s) (${formatMoney(payments[0].total)}).`);
   }
-
-  return summaries;
+  return out;
 }
 
 // --- Utilidades ---
@@ -270,7 +347,6 @@ function playNewOrderChime() {
     if (!AudioCtx) return;
     if (!state.audioCtx) state.audioCtx = new AudioCtx();
     if (state.audioCtx.state === 'suspended') state.audioCtx.resume().catch(() => {});
-
     const ctx = state.audioCtx;
     const now = ctx.currentTime;
     [660, 880].forEach((freq, i) => {
@@ -319,7 +395,18 @@ function normalizePhoneForWa(raw) {
   return '549' + digits;
 }
 
-function buildWaStatusMessage(order) {
+function isTransferOrder(order) {
+  const p = String(order?.pago || '').toLowerCase();
+  return p.includes('transfer');
+}
+
+function hasAmountAdjustment(order) {
+  const original = Number(order?.total_original ?? order?.subtotal ?? order?.total) || 0;
+  const current = Number(order?.total) || 0;
+  return Math.abs(current - original) >= 1;
+}
+
+function buildWaStatusMessage(order, requestPayment = false) {
   const name = order.cliente_nombre || 'cliente';
   const code = order.codigo || '';
   const isShipping = String(order.entrega || '').toLowerCase().includes('envío')
@@ -330,10 +417,31 @@ function buildWaStatusMessage(order) {
       return `¡Hola ${name}! Recibimos tu pedido ${code} en Carnes y Mariscos Sava y en breve lo preparamos.`;
     case 'preparando':
       return `De Carnes y Mariscos Sava: ya empezamos a preparar tu pedido ${code}. Cualquier duda te avisamos por acá.`;
-    case 'listo':
-      return isShipping
+    case 'listo': {
+      const base = isShipping
         ? `De Carnes y Mariscos Sava: tu pedido ${code} ya está listo y armado. Enseguida sale para envío.`
         : `De Carnes y Mariscos Sava: tu pedido ${code} ya está listo para retirar por Av. Perón 802, Muñiz.`;
+
+      if (requestPayment && isTransferOrder(order)) {
+        const pay = state.paymentSettings;
+        const lines = [
+          base,
+          '',
+          `Total a transferir: ${formatMoney(order.total)}`
+        ];
+        if (hasAmountAdjustment(order)) {
+          const reason = pay.adjustmentNote || 'pesaje exacto de balanza o disponibilidad de stock';
+          lines.push(`Nota: el monto se ajustó ${reason}.`);
+        }
+        lines.push(`Alias: ${pay.alias || '-'}`);
+        if (pay.cbu) lines.push(`CBU/CVU: ${pay.cbu}`);
+        if (pay.holder) lines.push(`Titular: ${pay.holder}`);
+        if (pay.bank) lines.push(`Banco: ${pay.bank}`);
+        lines.push('Por favor compartinos el comprobante por acá.');
+        return lines.join('\n');
+      }
+      return base;
+    }
     case 'en_camino':
       return isShipping
         ? `De Carnes y Mariscos Sava: tu pedido ${code} ya salió en camino hacia tu domicilio.`
@@ -345,15 +453,15 @@ function buildWaStatusMessage(order) {
   }
 }
 
-function buildWaUrl(order) {
+function buildWaUrl(order, requestPayment = false) {
   const waPhone = normalizePhoneForWa(order?.cliente_telefono);
   if (!waPhone) return '';
-  const waMsg = encodeURIComponent(buildWaStatusMessage(order));
+  const waMsg = encodeURIComponent(buildWaStatusMessage(order, requestPayment));
   return `https://wa.me/${waPhone}?text=${waMsg}`;
 }
 
-function openWaConfirmModal(order) {
-  state.pendingWa = order;
+function openWaConfirmModal(order, requestPayment = false) {
+  state.pendingWa = { order, requestPayment };
   if (els.waModalCopy) {
     const label = STATUS_LABELS[order.estado] || order.estado;
     els.waModalCopy.textContent = `Ya enviaste un aviso de WhatsApp para el pedido ${order.codigo} (${order.cliente_nombre}) en el estado "${label}".`;
@@ -368,8 +476,8 @@ function closeWaConfirmModal() {
   if (els.modalBackdrop) els.modalBackdrop.hidden = true;
 }
 
-async function dispatchWaNotice(order) {
-  const url = buildWaUrl(order);
+async function dispatchWaNotice(order, requestPayment = false) {
+  const url = buildWaUrl(order, requestPayment);
   if (!url) {
     showToast('Sin teléfono válido para WhatsApp');
     return;
@@ -415,11 +523,8 @@ function setMenuOpen(open) {
 
 function applyTheme(theme) {
   const isLight = theme === 'light';
-  if (isLight) {
-    document.documentElement.setAttribute('data-theme', 'light');
-  } else {
-    document.documentElement.removeAttribute('data-theme');
-  }
+  if (isLight) document.documentElement.setAttribute('data-theme', 'light');
+  else document.documentElement.removeAttribute('data-theme');
   if (els.themeLabel) els.themeLabel.textContent = isLight ? 'Claro' : 'Oscuro';
   localStorage.setItem(THEME_KEY, theme);
 }
@@ -519,15 +624,20 @@ function updateCounts() {
   if (els.countEntregado) els.countEntregado.textContent = String(counts.entregado);
 }
 
-function renderOrderItemsHtml(items) {
-  const list = Array.isArray(items) ? items : [];
+function renderOrderItemsHtml(order) {
+  const list = Array.isArray(order.items) ? order.items : [];
   if (!list.length) return '<div class="order-item-row"><span>Sin detalle de ítems</span></div>';
 
-  return list.map(it => {
+  const editable = order.estado === 'preparando';
+
+  return list.map((it, idx) => {
     const isCombo = it.tipo_venta === 'combo' || String(it.categoria || '').toLowerCase() === 'combos';
-    const qtyText = isCombo
-      ? `${it.cantidad} combo${it.cantidad > 1 ? 's' : ''}`
-      : (it.tipo_venta === 'peso' ? `${it.cantidad} kg` : `${it.cantidad} un`);
+    const isWeight = !isCombo && it.tipo_venta === 'peso';
+    const step = isWeight ? 0.25 : 1;
+    const qtyNum = Number(it.cantidad) || 0;
+    const qtyLabel = isCombo
+      ? `${qtyNum} combo${qtyNum > 1 ? 's' : ''}`
+      : (isWeight ? `${qtyNum} kg` : `${qtyNum} un`);
 
     const compsHtml = isCombo && Array.isArray(it.components) && it.components.length
       ? `<div class="order-combo-comps">${it.components.map(c => {
@@ -539,10 +649,27 @@ function renderOrderItemsHtml(items) {
 
     const noteHtml = it.nota ? `<div class="order-item-note">Nota: ${escapeHtml(it.nota)}</div>` : '';
 
+    const rightSide = editable
+      ? `<div class="qty-stepper">
+          <button type="button" class="qty-step-btn" data-qty-order="${escapeHtml(order.id)}" data-qty-idx="${idx}" data-qty-delta="${-step}">−</button>
+          <input
+            type="number"
+            class="qty-input"
+            step="${step}"
+            min="0"
+            value="${escapeHtml(qtyNum)}"
+            data-qty-input-order="${escapeHtml(order.id)}"
+            data-qty-idx="${idx}"
+            aria-label="Cantidad de ${escapeHtml(it.nombre)}"
+          />
+          <button type="button" class="qty-step-btn" data-qty-order="${escapeHtml(order.id)}" data-qty-idx="${idx}" data-qty-delta="${step}">+</button>
+        </div>`
+      : `<span class="order-item-qty">${escapeHtml(qtyLabel)}</span>`;
+
     return `
       <div class="order-item-row">
         <span>${escapeHtml(it.nombre)}</span>
-        <span class="order-item-qty">${escapeHtml(qtyText)}</span>
+        ${rightSide}
       </div>
       ${compsHtml}
       ${noteHtml}
@@ -635,6 +762,38 @@ function renderOrders() {
         </div>`
       : '';
 
+    const prepTotalSyncHtml = order.estado === 'preparando'
+      ? `<div class="total-sync-box">
+          <span>Monto total actual: <strong>${formatMoney(order.total)}</strong></span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <input
+              type="number"
+              class="qty-input"
+              style="width:94px;"
+              value="${escapeHtml(state.totalDraftByOrder[order.id] ?? Number(order.total) || 0)}"
+              data-total-draft-order="${escapeHtml(order.id)}"
+              aria-label="Nuevo monto total"
+            />
+            <button type="button" class="btn-mini" data-save-total-order="${escapeHtml(order.id)}">
+              Actualizar total
+            </button>
+          </div>
+        </div>`
+      : '';
+
+    const showRequestPay = order.estado === 'listo' && isTransferOrder(order);
+    const reqPayChecked = state.requestPaymentByOrder.has(order.id);
+    const requestPayHtml = showRequestPay
+      ? `<label class="request-pay-row">
+          <span>Solicitar pago por transferencia en WhatsApp</span>
+          <input type="checkbox" data-req-pay-order="${escapeHtml(order.id)}" ${reqPayChecked ? 'checked' : ''} />
+        </label>`
+      : '';
+
+    const waLabel = waAlreadySent
+      ? '✓ Avisado por WhatsApp (reenviar)'
+      : (showRequestPay && reqPayChecked ? 'Avisar y pedir pago (WA)' : 'Avisar WhatsApp');
+
     return `
       <article class="order-pill-card glass ${isOpen ? 'is-open' : ''}" data-order-id="${escapeHtml(order.id)}">
         <button type="button" class="order-pill-header" data-toggle-order="${escapeHtml(order.id)}" aria-expanded="${isOpen}">
@@ -681,7 +840,8 @@ function renderOrders() {
 
             <div class="order-items-box">
               <div class="order-items-title">Detalle del pedido</div>
-              ${renderOrderItemsHtml(order.items)}
+              ${renderOrderItemsHtml(order)}
+              ${prepTotalSyncHtml}
               <div class="order-summary-line" style="margin-top:4px;">
                 <span>Subtotal</span>
                 <span>${formatMoney(order.subtotal)}</span>
@@ -692,6 +852,8 @@ function renderOrders() {
                 <span>${formatMoney(order.total)}</span>
               </div>
             </div>
+
+            ${requestPayHtml}
 
             <div class="order-actions">
               <div class="order-state-row">
@@ -716,11 +878,11 @@ function renderOrders() {
               </div>
               <button
                 type="button"
-                class="btn-wa ${waAlreadySent ? 'is-sent' : ''}"
+                class="btn-wa ${waAlreadySent ? 'is-sent' : (showRequestPay && reqPayChecked ? 'is-pay' : '')}"
                 data-wa-order-id="${escapeHtml(order.id)}"
                 ${waPhone ? '' : 'disabled'}
               >
-                ${waAlreadySent ? '✓ Avisado por WhatsApp (reenviar)' : 'Avisar WhatsApp'}
+                ${escapeHtml(waLabel)}
               </button>
             </div>
           </div>
@@ -730,17 +892,26 @@ function renderOrders() {
   }).join('');
 }
 
+function getRangeLabel() {
+  if (state.analyticsRange === 'day') return 'Hoy';
+  if (state.analyticsRange === 'week') return 'Esta semana';
+  if (state.analyticsRange === 'month') return 'Este mes';
+  return state.analyticsDate || 'Fecha';
+}
+
 function renderAnalytics() {
   if (!els.analyticsView) return;
   syncSummaryButtonVisibility();
-  if (els.ordersMeta) els.ordersMeta.textContent = 'Análisis y resúmenes inteligentes';
+  const rangeLabel = getRangeLabel();
+  if (els.ordersMeta) els.ordersMeta.textContent = `Análisis · ${rangeLabel}`;
 
-  const sales = analyzeSales(state.orders);
-  const statusDist = analyzeStatusDistribution(state.orders);
-  const execTimes = analyzeExecutionTimes(state.orders, state.telemetry);
-  const rollbacks = analyzeRollbacks(state.orders, state.telemetry);
-  const payments = analyzePaymentMethods(state.orders);
-  const summaries = buildSmartSummaries(sales, statusDist, execTimes, rollbacks, payments);
+  const scopedOrders = filterOrdersByRange(state.orders, state.analyticsRange, state.analyticsDate);
+  const sales = analyzeSales(scopedOrders);
+  const statusDist = analyzeStatusDistribution(scopedOrders);
+  const execTimes = analyzeExecutionTimes(scopedOrders, state.telemetry);
+  const rollbacks = analyzeRollbacks(scopedOrders, state.telemetry);
+  const payments = analyzePaymentMethods(scopedOrders);
+  const summaries = buildSmartSummaries(sales, statusDist, execTimes, rollbacks, payments, rangeLabel);
 
   const paymentsHtml = payments.length
     ? payments.map(p => `<div class="analysis-row"><span>${escapeHtml(p.method)} (${p.count})</span><strong>${formatMoney(p.total)}</strong></div>`).join('')
@@ -751,6 +922,13 @@ function renderAnalytics() {
   ).join('');
 
   els.analyticsView.innerHTML = `
+    <div class="analytics-range-bar glass">
+      <button type="button" class="range-pill ${state.analyticsRange === 'day' ? 'is-active' : ''}" data-range="day">Día</button>
+      <button type="button" class="range-pill ${state.analyticsRange === 'week' ? 'is-active' : ''}" data-range="week">Semana</button>
+      <button type="button" class="range-pill ${state.analyticsRange === 'month' ? 'is-active' : ''}" data-range="month">Mes</button>
+      <input type="date" class="date-input" id="analyticsDateInput" value="${escapeHtml(state.analyticsDate)}" aria-label="Ir a fecha específica" />
+    </div>
+
     <div class="analytics-grid">
       <div class="kpi-card glass">
         <span class="kpi-label">Ventas</span>
@@ -760,7 +938,7 @@ function renderAnalytics() {
       <div class="kpi-card glass">
         <span class="kpi-label">1er aviso WA</span>
         <span class="kpi-value">${escapeHtml(formatDuration(execTimes.avgFirstNotice))}</span>
-        <span class="kpi-note">Desde ingreso del pedido</span>
+        <span class="kpi-note">Desde ingreso</span>
       </div>
       <div class="kpi-card glass">
         <span class="kpi-label">Entrega total</span>
@@ -770,7 +948,7 @@ function renderAnalytics() {
       <div class="kpi-card glass">
         <span class="kpi-label">Retrocesos</span>
         <span class="kpi-value">${rollbacks.count}</span>
-        <span class="kpi-note">${rollbacks.rate.toFixed(1)}% de vueltas atrás</span>
+        <span class="kpi-note">${rollbacks.rate.toFixed(1)}% vueltas atrás</span>
       </div>
     </div>
 
@@ -809,6 +987,55 @@ function renderActiveView() {
   else renderOrders();
 }
 
+async function updateOrderItemsQuantity(orderId, idx, nextQty) {
+  const order = state.orders.find(o => o.id === orderId);
+  if (!order || !Array.isArray(order.items)) return;
+
+  const cleanQty = Math.max(0, Number(nextQty) || 0);
+  const nextItems = order.items.map((it, i) => (i === idx ? { ...it, cantidad: cleanQty } : it));
+
+  const { error } = await sbClient
+    .from('pedidos')
+    .update({ items: nextItems })
+    .eq('id', orderId);
+
+  if (error) {
+    console.error(error);
+    showToast('No se pudo guardar la cantidad');
+    return;
+  }
+
+  state.orders = state.orders.map(o => (o.id === orderId ? { ...o, items: nextItems } : o));
+  renderOrders();
+  showToast('Cantidad actualizada');
+}
+
+async function updateOrderTotalAmount(orderId, nextTotal) {
+  const order = state.orders.find(o => o.id === orderId);
+  if (!order) return;
+
+  const cleanTotal = Math.max(0, Number(nextTotal) || 0);
+  const originalBase = order.total_original ?? order.subtotal ?? order.total;
+
+  const { error } = await sbClient
+    .from('pedidos')
+    .update({ total: cleanTotal, total_original: originalBase })
+    .eq('id', orderId);
+
+  if (error) {
+    console.error(error);
+    showToast('No se pudo actualizar el total');
+    return;
+  }
+
+  delete state.totalDraftByOrder[orderId];
+  state.orders = state.orders.map(o =>
+    o.id === orderId ? { ...o, total: cleanTotal, total_original: originalBase } : o
+  );
+  renderOrders();
+  showToast('Total actualizado');
+}
+
 async function updateOrderStatus(orderId, targetStatus) {
   if (!targetStatus) return;
   const prevOrder = state.orders.find(o => o.id === orderId);
@@ -827,6 +1054,7 @@ async function updateOrderStatus(orderId, targetStatus) {
   }
 
   if (prevOrder) recordStageTransition(prevOrder, prevStatus, targetStatus);
+  state.requestPaymentByOrder.delete(orderId);
 
   state.orders = state.orders.map(o =>
     o.id === orderId ? { ...o, estado: targetStatus, aviso_enviado: false } : o
@@ -836,7 +1064,7 @@ async function updateOrderStatus(orderId, targetStatus) {
   showToast(`Pedido movido a ${STATUS_LABELS[targetStatus]}`);
 }
 
-// --- Gestos ---
+// --- Gestos y eventos de pedidos ---
 let swipeStartX = 0;
 let swipeStartY = 0;
 let swipeOrderId = null;
@@ -861,7 +1089,50 @@ els.ordersStack?.addEventListener('touchend', e => {
   swipeOrderId = null;
 }, { passive: true });
 
+els.ordersStack?.addEventListener('change', e => {
+  const qtyInput = e.target.closest('[data-qty-input-order]');
+  if (qtyInput) {
+    updateOrderItemsQuantity(qtyInput.dataset.qtyInputOrder, Number(qtyInput.dataset.qtyIdx), qtyInput.value);
+    return;
+  }
+
+  const totalDraft = e.target.closest('[data-total-draft-order]');
+  if (totalDraft) {
+    state.totalDraftByOrder[totalDraft.dataset.totalDraftOrder] = totalDraft.value;
+    return;
+  }
+
+  const reqPay = e.target.closest('[data-req-pay-order]');
+  if (reqPay) {
+    const id = reqPay.dataset.reqPayOrder;
+    if (reqPay.checked) state.requestPaymentByOrder.add(id);
+    else state.requestPaymentByOrder.delete(id);
+    renderOrders();
+  }
+});
+
 els.ordersStack?.addEventListener('click', e => {
+  const stepBtn = e.target.closest('[data-qty-order]');
+  if (stepBtn) {
+    const id = stepBtn.dataset.qtyOrder;
+    const idx = Number(stepBtn.dataset.qtyIdx);
+    const delta = Number(stepBtn.dataset.qtyDelta) || 0;
+    const order = state.orders.find(o => o.id === id);
+    const current = Number(order?.items?.[idx]?.cantidad) || 0;
+    updateOrderItemsQuantity(id, idx, Math.max(0, Number((current + delta).toFixed(2))));
+    return;
+  }
+
+  const saveTotalBtn = e.target.closest('[data-save-total-order]');
+  if (saveTotalBtn) {
+    const id = saveTotalBtn.dataset.saveTotalOrder;
+    const input = els.ordersStack.querySelector(`[data-total-draft-order="${id}"]`);
+    const order = state.orders.find(o => o.id === id);
+    const nextVal = input ? input.value : (state.totalDraftByOrder[id] ?? order?.total);
+    updateOrderTotalAmount(id, nextVal);
+    return;
+  }
+
   const copyEl = e.target.closest('[data-copy-phone]');
   if (copyEl) {
     const phone = copyEl.dataset.copyPhone || '';
@@ -875,8 +1146,9 @@ els.ordersStack?.addEventListener('click', e => {
   if (waBtn) {
     const order = state.orders.find(o => o.id === waBtn.dataset.waOrderId);
     if (!order) return;
-    if (Boolean(order.aviso_enviado)) openWaConfirmModal(order);
-    else dispatchWaNotice(order);
+    const reqPay = order.estado === 'listo' && isTransferOrder(order) && state.requestPaymentByOrder.has(order.id);
+    if (Boolean(order.aviso_enviado)) openWaConfirmModal(order, reqPay);
+    else dispatchWaNotice(order, reqPay);
     return;
   }
 
@@ -896,7 +1168,22 @@ els.ordersStack?.addEventListener('click', e => {
   }
 });
 
-// --- Eventos menú, modal y dock ---
+// --- Eventos de análisis (rango y fecha) ---
+els.analyticsView?.addEventListener('click', e => {
+  const pill = e.target.closest('[data-range]');
+  if (!pill) return;
+  state.analyticsRange = pill.dataset.range;
+  renderAnalytics();
+});
+
+els.analyticsView?.addEventListener('change', e => {
+  if (e.target.id !== 'analyticsDateInput') return;
+  state.analyticsDate = e.target.value || todayIsoDate();
+  state.analyticsRange = 'date';
+  renderAnalytics();
+});
+
+// --- Menú, pagos, modal y dock ---
 els.btnMenuToggle?.addEventListener('click', e => {
   e.stopPropagation();
   const isOpen = els.headerMenu?.classList.contains('is-open');
@@ -916,17 +1203,39 @@ els.btnNavAnalytics?.addEventListener('click', () => {
   renderActiveView();
 });
 
+els.btnNavPayments?.addEventListener('click', () => {
+  setMenuOpen(false);
+  openPaymentModal();
+});
+
+els.btnCancelPayment?.addEventListener('click', closePaymentModal);
+els.modalPaymentSettings?.addEventListener('submit', e => {
+  e.preventDefault();
+  savePaymentSettings({
+    alias: (els.payAlias?.value || '').trim(),
+    cbu: (els.payCbu?.value || '').trim(),
+    holder: (els.payHolder?.value || '').trim(),
+    bank: (els.payBank?.value || '').trim(),
+    adjustmentNote: (els.payAdjustmentNote?.value || '').trim()
+  });
+  closePaymentModal();
+  showToast('Métodos de pago guardados');
+});
+
 els.btnSummaryView?.addEventListener('click', () => {
   state.summaryMode = !state.summaryMode;
   renderOrders();
 });
 
 els.btnCancelWaResend?.addEventListener('click', closeWaConfirmModal);
-els.modalBackdrop?.addEventListener('click', closeWaConfirmModal);
-els.btnConfirmWaResend?.addEventListener('click', () => {
-  const order = state.pendingWa;
+els.modalBackdrop?.addEventListener('click', () => {
   closeWaConfirmModal();
-  if (order) dispatchWaNotice(order);
+  closePaymentModal();
+});
+els.btnConfirmWaResend?.addEventListener('click', () => {
+  const pending = state.pendingWa;
+  closeWaConfirmModal();
+  if (pending?.order) dispatchWaNotice(pending.order, pending.requestPayment);
 });
 
 els.dockBtns.forEach(btn => {
@@ -951,8 +1260,10 @@ els.btnToggleTheme?.addEventListener('click', () => {
 });
 
 els.btnRefresh?.addEventListener('click', async () => {
+  els.btnRefresh.classList.add('is-spinning');
   showToast('Actualizando...');
   await fetchOrders();
+  setTimeout(() => els.btnRefresh?.classList.remove('is-spinning'), 560);
   showToast('Pedidos al día');
 });
 
