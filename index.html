@@ -61,7 +61,7 @@
 
   <!-- TABLERO PRINCIPAL -->
   <div id="panelView" class="panel-shell" hidden>
-    <header class="topbar glass">
+    <header class="topbar">
       <div class="brand-lockup">
         <img
           src="https://carnessava.com/img/logo-sava.png"
@@ -73,32 +73,61 @@
       </div>
 
       <div class="topbar-actions">
-        <button type="button" id="btnToggleTheme" class="icon-btn" aria-label="Cambiar tema">
-          <span id="themeIcon">☀️</span>
+        <button type="button" id="btnRefresh" class="header-action-btn" aria-label="Actualizar pedidos">
+          Actualizar
         </button>
-        <button type="button" id="btnRefresh" class="icon-btn" aria-label="Actualizar pedidos">
-          <span>↻</span>
+        <button
+          type="button"
+          id="btnMenuToggle"
+          class="header-action-btn"
+          aria-expanded="false"
+          aria-controls="headerMenu"
+        >
+          Menú
         </button>
-        <button type="button" id="btnLogout" class="icon-btn" aria-label="Cerrar sesión">
-          <span>⎋</span>
-        </button>
+
+        <div id="headerMenu" class="menu-popover glass" role="menu" aria-label="Opciones del tablero">
+          <button type="button" id="btnNavAnalytics" class="menu-item-btn" role="menuitem">
+            <span>Análisis</span>
+            <span class="count-meta">Métricas</span>
+          </button>
+          <button type="button" id="btnToggleTheme" class="menu-item-btn" role="menuitem">
+            <span>Modo claro / oscuro</span>
+            <span id="themeLabel" class="count-meta">Oscuro</span>
+          </button>
+          <div class="menu-divider"></div>
+          <button type="button" id="btnLogout" class="menu-item-btn is-danger" role="menuitem">
+            <span>Cerrar sesión</span>
+          </button>
+        </div>
       </div>
     </header>
 
     <div class="status-strip">
-      <span id="liveBadge" class="live-pill is-offline">● Conectando...</span>
-      <span id="ordersMeta" class="count-meta">0 pedidos</span>
+      <div class="strip-left">
+        <span id="liveBadge" class="live-pill is-offline">● Conectando...</span>
+        <span id="ordersMeta" class="count-meta">0 pedidos</span>
+      </div>
+      <div class="strip-right">
+        <button type="button" id="btnSummaryView" class="summary-toggle-btn">
+          Vista resumida
+        </button>
+      </div>
     </div>
 
-    <input
-      type="search"
-      id="searchInput"
-      class="input-field"
-      placeholder="Buscar por cliente, código SV- o teléfono..."
-      autocomplete="off"
-    />
+    <div id="ordersToolbar">
+      <input
+        type="search"
+        id="searchInput"
+        class="input-field"
+        placeholder="Buscar por cliente, código SV- o teléfono..."
+        autocomplete="off"
+      />
+    </div>
 
     <main id="ordersStack" class="orders-stack" aria-live="polite"></main>
+
+    <section id="analyticsView" class="analytics-view" hidden aria-label="Análisis del mostrador"></section>
 
     <!-- DOCK INFERIOR DE ESTADOS -->
     <nav class="status-dock glass" aria-label="Estados de pedidos">
