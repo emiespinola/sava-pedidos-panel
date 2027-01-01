@@ -550,7 +550,10 @@ function isTransferOrder(order) {
 }
 
 function hasAmountAdjustment(order) {
-  const original = Number(order?.total_original ?? order?.subtotal ?? order?.total) || 0;
+  if (order?.monto_ajustado === false) return false;
+  if (order?.monto_ajustado === true) return true;
+  if (order?.total_original === null || order?.total_original === undefined) return false;
+  const original = Number(order.total_original) || 0;
   const current = Number(order?.total) || 0;
   return Math.abs(current - original) >= 1;
 }
@@ -1374,11 +1377,19 @@ async function updateOrderTotalAmount(orderId, nextTotal) {
   if (!order) return;
 
   const cleanTotal = Math.max(0, Number(nextTotal) || 0);
-  const originalBase = order.total_original ?? order.subtotal ?? order.total;
+  const originalBase = order.monto_ajustado && order.total_original !== null && order.total_original !== undefined
+    ? Number(order.total_original)
+    : (Number(order.total) || 0);
+
+  const patch = {
+    total: cleanTotal,
+    total_original: originalBase,
+    monto_ajustado: Math.abs(cleanTotal - originalBase) >= 1
+  };
 
   const { error } = await sbClient
     .from('pedidos')
-    .update({ total: cleanTotal, total_original: originalBase })
+    .update(patch)
     .eq('id', orderId);
 
   if (error) {
@@ -1389,7 +1400,7 @@ async function updateOrderTotalAmount(orderId, nextTotal) {
 
   delete state.totalDraftByOrder[orderId];
   state.orders = state.orders.map(o =>
-    o.id === orderId ? { ...o, total: cleanTotal, total_original: originalBase } : o
+    o.id === orderId ? { ...o, ...patch } : o
   );
   renderOrders();
   showToast('Total actualizado');
