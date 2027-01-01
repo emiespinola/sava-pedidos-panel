@@ -89,11 +89,15 @@
         <div id="headerMenu" class="menu-popover glass" role="menu" aria-label="Opciones del tablero">
           <button type="button" id="btnNavAnalytics" class="menu-item-btn" role="menuitem">
             <span>Análisis</span>
-            <span class="count-meta">Métricas</span>
+            <span class="count-meta">E-commerce</span>
           </button>
           <button type="button" id="btnNavPayments" class="menu-item-btn" role="menuitem">
             <span>Métodos de Pago</span>
             <span class="count-meta">Transferencia</span>
+          </button>
+          <button type="button" id="btnNavWaConfig" class="menu-item-btn" role="menuitem">
+            <span>WhatsApp por defecto</span>
+            <span class="count-meta">Plantilla</span>
           </button>
           <button type="button" id="btnToggleTheme" class="menu-item-btn" role="menuitem">
             <span>Modo claro / oscuro</span>
@@ -133,7 +137,7 @@
 
     <section id="analyticsView" class="analytics-view" hidden aria-label="Análisis del mostrador"></section>
 
-    <!-- DOCK INFERIOR DE ESTADOS -->
+    <!-- DOCK INFERIOR DE ESTADOS + CANCELADOS (X) -->
     <nav class="status-dock glass" aria-label="Estados de pedidos">
       <button type="button" class="dock-btn is-active" data-status="nuevo">
         <span class="dock-num" id="countNuevo">0</span>
@@ -155,32 +159,70 @@
         <span class="dock-num" id="countEntregado">0</span>
         <span>ENTREGADO</span>
       </button>
+      <button
+        type="button"
+        class="dock-btn is-cancel-tab"
+        data-status="cancelado"
+        aria-label="Pedidos cancelados"
+        title="Pedidos cancelados"
+      >
+        <span class="dock-num" id="countCancelado">0</span>
+        <span class="dock-x" aria-hidden="true">✕</span>
+      </button>
     </nav>
   </div>
 
   <!-- BACKDROP COMPARTIDO -->
   <div id="modalBackdrop" class="modal-backdrop" hidden></div>
 
-  <!-- MODAL ADVERTENCIA DE AVISO DUPLICADO -->
-  <div id="modalWaConfirm" class="glass-modal glass" hidden role="dialog" aria-modal="true" aria-labelledby="waModalTitle">
-    <h2 id="waModalTitle" class="modal-title is-warn">Ya se avisó en este estado</h2>
-    <p id="waModalCopy" class="modal-copy">
-      Ya enviaste un aviso de WhatsApp para este pedido en el estado actual.
-    </p>
-    <div class="modal-tip">
-      Consejo: evitá mandar mensajes repetidos del mismo estado para no generar spam ni molestar al cliente. Si necesitás reenviarlo igual (por ejemplo, si no se abrió bien WhatsApp), podés hacerlo.
-    </div>
-    <div class="modal-actions">
-      <button type="button" id="btnCancelWaResend" class="btn-secondary">Cancelar</button>
-      <button type="button" id="btnConfirmWaResend" class="btn-wa">Enviar igual</button>
-    </div>
-  </div>
+  <!-- MODAL REDACCIÓN / REENVÍO DE WHATSAPP -->
+  <form id="modalWaCompose" class="glass-modal glass" hidden role="dialog" aria-modal="true" aria-labelledby="waComposeTitle">
+    <h2 id="waComposeTitle" class="modal-title">Aviso por WhatsApp</h2>
+    <p id="waComposeMeta" class="count-meta"></p>
+    <div id="waComposeWarning" class="modal-tip" hidden></div>
 
-  <!-- MODAL MÉTODOS DE PAGO (TRANSFERENCIA) -->
+    <label class="modal-field">
+      <span>Mensaje (editable en el momento)</span>
+      <textarea id="waComposeText" class="input-field" rows="6" required></textarea>
+    </label>
+
+    <div class="modal-actions">
+      <button type="button" id="btnCancelWaCompose" class="btn-secondary">Cancelar</button>
+      <button type="submit" id="btnSubmitWaCompose" class="btn-wa">Enviar WhatsApp</button>
+    </div>
+  </form>
+
+  <!-- MODAL CANCELAR PEDIDO -->
+  <form id="modalCancelOrder" class="glass-modal glass" hidden role="dialog" aria-modal="true" aria-labelledby="cancelModalTitle">
+    <h2 id="cancelModalTitle" class="modal-title is-danger">Cancelar pedido</h2>
+    <p id="cancelModalCopy" class="modal-copy"></p>
+
+    <label class="modal-field">
+      <span>Motivo (opcional)</span>
+      <input
+        type="text"
+        id="cancelReasonInput"
+        class="input-field"
+        placeholder="Ej: sin stock del corte, cliente pidió cancelar"
+      />
+    </label>
+
+    <label class="request-pay-row" style="margin-bottom: 0;">
+      <span>Abrir aviso de cancelación en WhatsApp</span>
+      <input type="checkbox" id="cancelNotifyWaCheckbox" checked />
+    </label>
+
+    <div class="modal-actions">
+      <button type="button" id="btnCancelOrderModal" class="btn-secondary">Volver</button>
+      <button type="submit" class="btn-cancel">Confirmar cancelación</button>
+    </div>
+  </form>
+
+  <!-- MODAL MÉTODOS DE PAGO (TABLA configuracion) -->
   <form id="modalPaymentSettings" class="glass-modal glass" hidden role="dialog" aria-modal="true" aria-labelledby="payModalTitle">
     <h2 id="payModalTitle" class="modal-title">Métodos de Pago</h2>
     <p class="modal-copy" style="color: var(--text-secondary);">
-      Estos datos se usan al enviar el aviso de pago por WhatsApp en pedidos de transferencia.
+      Se guardan en Supabase (<code>configuracion</code>) y se sincronizan en todos los dispositivos.
     </p>
 
     <label class="modal-field">
@@ -215,6 +257,35 @@
 
     <div class="modal-actions">
       <button type="button" id="btnCancelPayment" class="btn-secondary">Cancelar</button>
+      <button type="submit" class="btn-primary">Guardar</button>
+    </div>
+  </form>
+
+  <!-- MODAL WHATSAPP POR DEFECTO (TABLA configuracion) -->
+  <form id="modalWaSettings" class="glass-modal glass" hidden role="dialog" aria-modal="true" aria-labelledby="waSettingsTitle">
+    <h2 id="waSettingsTitle" class="modal-title">WhatsApp por defecto</h2>
+    <p class="modal-copy" style="color: var(--text-secondary);">
+      Variables disponibles: <code>{cliente}</code>, <code>{codigo}</code>, <code>{estado}</code>, <code>{total}</code>.
+    </p>
+
+    <label class="modal-field">
+      <span>Saludo por defecto</span>
+      <input type="text" id="waGreetingInput" class="input-field" placeholder="¡Hola {cliente}!" required />
+    </label>
+
+    <label class="modal-field">
+      <span>Mensaje base por defecto</span>
+      <textarea
+        id="waDefaultMsgInput"
+        class="input-field"
+        rows="4"
+        placeholder="De Carnes y Mariscos Sava: actualización de tu pedido {codigo} (estado: {estado})."
+        required
+      ></textarea>
+    </label>
+
+    <div class="modal-actions">
+      <button type="button" id="btnCancelWaSettings" class="btn-secondary">Cancelar</button>
       <button type="submit" class="btn-primary">Guardar</button>
     </div>
   </form>
