@@ -120,6 +120,9 @@
         <button type="button" id="btnSummaryView" class="summary-toggle-btn">
           Vista resumida
         </button>
+        <button type="button" id="btnPrintSummary" class="summary-toggle-btn" title="Imprimir ticket interno de la vista resumida">
+          Imprimir resumen
+        </button>
       </div>
     </div>
 
@@ -291,6 +294,9 @@
   </form>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- ÁREA DE IMPRESIÓN (SOLO VISIBLE EN @media print) -->
+  <div id="printArea" class="print-area" aria-hidden="true"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
   <script src="app.js"></script>
