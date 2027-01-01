@@ -305,7 +305,7 @@ html, body {
   padding: 0 2px;
 }
 
-.strip-left, .strip-right { display: flex; align-items: center; gap: 8px; }
+.strip-left, .strip-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
 .live-pill {
   display: inline-flex;
@@ -385,7 +385,7 @@ textarea.input-field {
 .order-pill-card {
   width: 100%;
   border-radius: var(--r-lg);
-  overflow: hidden;
+  overflow: visible;
   transition: border-color 0.24s var(--ease-apple);
 }
 
@@ -404,6 +404,7 @@ textarea.input-field {
   color: var(--text-primary);
   cursor: pointer;
   text-align: left;
+  border-radius: var(--r-lg);
 }
 
 .order-pill-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
@@ -437,8 +438,9 @@ textarea.input-field {
 /* Drawer */
 .order-drawer { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 0.34s var(--ease-apple); }
 .order-pill-card.is-open .order-drawer { grid-template-rows: 1fr; }
-.order-drawer-inner { overflow: hidden; padding: 0 16px; transition: padding 0.34s var(--ease-apple); }
-.order-pill-card.is-open .order-drawer-inner { padding: 0 16px 16px; }
+.order-drawer-inner { overflow: visible; padding: 0 16px; max-height: 0; opacity: 0; transition: max-height 0.34s var(--ease-apple), opacity 0.24s var(--ease-apple), padding 0.34s var(--ease-apple); }
+.order-pill-card:not(.is-open) .order-drawer-inner { overflow: hidden; }
+.order-pill-card.is-open .order-drawer-inner { max-height: 2200px; opacity: 1; padding: 0 16px 16px; }
 
 .order-meta-grid {
   display: grid;
@@ -592,7 +594,32 @@ textarea.input-field {
 /* Acciones */
 .order-actions { display: flex; flex-direction: column; gap: 8px; }
 .order-state-row { display: grid; grid-template-columns: auto 1fr; gap: 8px; }
-.order-aux-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: stretch; }
+.order-aux-row { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: stretch; }
+
+.print-dropdown { position: relative; }
+
+.print-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 85;
+  min-width: 196px;
+  border-radius: var(--r-md);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  opacity: 0;
+  transform: translateY(6px) scale(0.96);
+  pointer-events: none;
+  transition: opacity 0.18s var(--ease-apple), transform 0.22s var(--ease-spring);
+}
+
+.print-popover.is-open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
 
 .btn-secondary {
   padding: 12px 14px;
@@ -603,6 +630,7 @@ textarea.input-field {
   font-size: 0.84rem;
   font-weight: 750;
   cursor: pointer;
+  white-space: nowrap;
   transition: transform 0.2s var(--ease-spring);
 }
 
@@ -815,6 +843,75 @@ textarea.input-field {
 
 .toast.is-open { opacity: 1; transform: translate(-50%, 0); }
 
+/* Área de impresión (oculta en pantalla, visible en @media print) */
+.print-area { display: none; }
+
+.print-ticket {
+  width: 80mm;
+  max-width: 100%;
+  margin: 0 auto;
+  color: #000000;
+  background: #ffffff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.print-divider {
+  border-top: 1px dashed #000000;
+  margin: 8px 0;
+}
+
+.print-code-big {
+  font-size: 26px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  line-height: 1.1;
+}
+
+.print-meta {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.print-client-big {
+  font-size: 17px;
+  font-weight: 800;
+  margin-top: 4px;
+}
+
+.print-item {
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+.print-item-main {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 700;
+}
+
+.print-sub {
+  font-size: 11px;
+  padding-left: 8px;
+  margin-top: 2px;
+}
+
+.print-footer {
+  text-align: center;
+  font-size: 11px;
+  margin-top: 8px;
+}
+
+.print-summary-block {
+  break-inside: avoid;
+  page-break-inside: avoid;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px dashed #000000;
+}
+
 @media (min-width: 860px) {
   .panel-shell { max-width: 920px; padding: 14px 24px 118px; }
   .brand-title { font-size: 1.15rem; }
@@ -824,4 +921,11 @@ textarea.input-field {
   .status-dock { width: min(720px, calc(100% - 48px)); bottom: 18px; }
   .dock-btn { font-size: 0.7rem; padding: 9px 8px; }
   .dock-btn.is-cancel-tab { min-width: 54px; }
+}
+
+@media print {
+  * { box-shadow: none !important; text-shadow: none !important; }
+  html, body { background: #ffffff !important; color: #000000 !important; min-height: auto; }
+  #loginView, #panelView, #modalBackdrop, .glass-modal, .toast { display: none !important; }
+  .print-area { display: block !important; padding: 0; margin: 0; }
 }
