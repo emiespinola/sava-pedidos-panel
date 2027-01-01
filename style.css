@@ -253,7 +253,7 @@ html, body {
   right: 0;
   top: calc(100% + 8px);
   z-index: 80;
-  min-width: 224px;
+  min-width: 236px;
   border-radius: var(--r-md);
   padding: 6px;
   display: flex;
@@ -353,13 +353,20 @@ html, body {
   color: var(--text-primary);
   font-size: 0.9rem;
   outline: none;
+  font-family: inherit;
   transition: border-color 0.2s var(--ease-apple), box-shadow 0.2s var(--ease-apple);
+}
+
+textarea.input-field {
+  resize: vertical;
+  min-height: 76px;
+  line-height: 1.4;
 }
 
 .input-field::placeholder { color: var(--text-placeholder); }
 .input-field:focus { border-color: var(--mono-accent); box-shadow: 0 0 0 3px var(--mono-soft); }
 
-/* Lista de pedidos */
+/* Lista de pedidos (siempre uno abajo del otro) */
 .orders-stack {
   display: flex;
   flex-direction: column;
@@ -376,12 +383,14 @@ html, body {
 }
 
 .order-pill-card {
+  width: 100%;
   border-radius: var(--r-lg);
   overflow: hidden;
   transition: border-color 0.24s var(--ease-apple);
 }
 
 .order-pill-card.is-open { border-color: var(--mono-accent); }
+.order-pill-card.is-cancelled { border-color: var(--alert-border); }
 
 .order-pill-header {
   width: 100%;
@@ -444,6 +453,17 @@ html, body {
 .meta-label { display: block; font-size: 0.68rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 2px; }
 .meta-value { font-size: 0.88rem; font-weight: 750; word-break: break-word; font-variant-numeric: tabular-nums; }
 
+.cancel-banner {
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--alert-border);
+  background: var(--alert-bg);
+  color: var(--alert-text);
+  font-size: 0.82rem;
+  line-height: 1.4;
+  margin-bottom: 12px;
+}
+
 /* Detalle + ajuste en PREPARANDO */
 .order-items-box {
   border-radius: var(--r-md);
@@ -472,6 +492,23 @@ html, body {
 .order-item-qty { font-weight: 850; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .order-item-note { font-size: 0.78rem; color: var(--warn-text); font-style: italic; margin-top: -3px; }
 .order-combo-comps { font-size: 0.78rem; color: var(--text-secondary); margin-top: -2px; padding-left: 8px; }
+
+.order-summary-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.order-summary-line.is-total {
+  font-size: 0.96rem;
+  font-weight: 850;
+  color: var(--text-primary);
+  padding-top: 6px;
+  border-top: 1px dashed var(--glass-border);
+}
 
 .qty-stepper { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
 
@@ -550,10 +587,12 @@ html, body {
 .badge-listo { background: var(--status-open-bg); color: var(--status-open-text); border: 1px solid var(--status-open-border); }
 .badge-en_camino { background: var(--mono-soft); color: var(--text-primary); border: 1px solid var(--glass-border); }
 .badge-entregado { background: transparent; color: var(--text-secondary); border: 1px solid var(--glass-border); }
+.badge-cancelado { background: var(--alert-bg); color: var(--alert-text); border: 1px solid var(--alert-border); }
 
 /* Acciones */
 .order-actions { display: flex; flex-direction: column; gap: 8px; }
 .order-state-row { display: grid; grid-template-columns: auto 1fr; gap: 8px; }
+.order-aux-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: stretch; }
 
 .btn-secondary {
   padding: 12px 14px;
@@ -585,6 +624,21 @@ html, body {
 .btn-primary:active { transform: scale(0.96); }
 .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
 
+.btn-cancel {
+  padding: 11px 14px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--alert-border);
+  background: var(--alert-bg);
+  color: var(--alert-text);
+  font-size: 0.82rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.2s var(--ease-spring);
+}
+
+.btn-cancel:active { transform: scale(0.96); }
+
 .btn-wa {
   width: 100%;
   padding: 13px 14px;
@@ -601,6 +655,13 @@ html, body {
 .btn-wa:active { transform: scale(0.96); }
 .btn-wa.is-sent { background: var(--glass-elevated); color: var(--status-open-text); border: 1px solid var(--status-open-border); }
 .btn-wa.is-pay { background: linear-gradient(135deg, #38bdf8, #0284c7); color: #051622; }
+.btn-wa.is-cancel { background: linear-gradient(135deg, #f87171, #dc2626); color: #ffffff; border-color: var(--alert-border); }
+
+.action-hint {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  padding: 0 4px;
+}
 
 /* Vista completa de análisis */
 .analytics-view { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; animation: fadeSlideIn 0.28s var(--ease-apple); }
@@ -658,7 +719,7 @@ html, body {
   top: 50%;
   transform: translate(-50%, -50%);
   z-index: 160;
-  width: min(440px, calc(100% - 28px));
+  width: min(460px, calc(100% - 28px));
   max-height: 88dvh;
   overflow-y: auto;
   border-radius: var(--r-lg);
@@ -671,21 +732,23 @@ html, body {
 .glass-modal[hidden] { display: none !important; }
 .modal-title { font-size: 1.05rem; font-weight: 850; }
 .modal-title.is-warn { color: var(--warn-text); }
+.modal-title.is-danger { color: var(--alert-text); }
 .modal-copy { font-size: 0.88rem; line-height: 1.45; }
 .modal-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.78rem; color: var(--text-secondary); }
-.modal-tip { padding: 10px 12px; border-radius: var(--r-sm); background: var(--glass-elevated); border: 1px solid var(--glass-border); font-size: 0.8rem; color: var(--text-secondary); }
+.modal-tip { padding: 10px 12px; border-radius: var(--r-sm); background: var(--glass-elevated); border: 1px solid var(--glass-border); font-size: 0.8rem; color: var(--text-secondary); line-height: 1.4; }
+.wa-preview-box { padding: 10px 12px; border-radius: var(--r-sm); background: var(--glass-elevated); border: 1px dashed var(--glass-border); font-size: 0.8rem; color: var(--text-primary); white-space: pre-wrap; line-height: 1.4; }
 .modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
 
-/* Dock inferior */
+/* Dock inferior: 5 estados + botón X para cancelados */
 .status-dock {
   position: fixed;
   left: 50%;
   bottom: 12px;
   transform: translateX(-50%);
   z-index: 90;
-  width: min(560px, calc(100% - 16px));
+  width: min(580px, calc(100% - 14px));
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, 1fr) auto;
   gap: 3px;
   padding: 6px;
   border-radius: 26px;
@@ -702,7 +765,7 @@ html, body {
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 0.62rem;
+  font-size: 0.6rem;
   font-weight: 750;
   cursor: pointer;
   white-space: nowrap;
@@ -712,6 +775,24 @@ html, body {
 .dock-btn .dock-num { font-size: 0.72rem; font-weight: 850; font-variant-numeric: tabular-nums; }
 .dock-btn.is-active { background: var(--mono-accent); color: var(--mono-accent-text); }
 .dock-btn:active { transform: scale(0.94); }
+
+.dock-btn.is-cancel-tab {
+  min-width: 44px;
+  padding: 8px 10px;
+  color: var(--alert-text);
+}
+
+.dock-btn.is-cancel-tab .dock-x {
+  font-size: 0.92rem;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.dock-btn.is-cancel-tab.is-active {
+  background: var(--alert-bg);
+  color: var(--alert-text);
+  border: 1px solid var(--alert-border);
+}
 
 .empty-state { text-align: center; padding: 36px 18px; border-radius: var(--r-lg); color: var(--text-secondary); font-size: 0.9rem; }
 
@@ -735,10 +816,12 @@ html, body {
 .toast.is-open { opacity: 1; transform: translate(-50%, 0); }
 
 @media (min-width: 860px) {
-  .panel-shell { max-width: 980px; padding: 14px 24px 118px; }
+  .panel-shell { max-width: 920px; padding: 14px 24px 118px; }
   .brand-title { font-size: 1.15rem; }
-  .orders-stack { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 14px; }
+  /* En PC se muestran uno abajo del otro aprovechando el ancho */
+  .orders-stack { display: flex; flex-direction: column; gap: 12px; }
   .analytics-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .status-dock { width: min(680px, calc(100% - 48px)); bottom: 18px; }
-  .dock-btn { font-size: 0.72rem; padding: 9px 6px; }
+  .status-dock { width: min(720px, calc(100% - 48px)); bottom: 18px; }
+  .dock-btn { font-size: 0.7rem; padding: 9px 8px; }
+  .dock-btn.is-cancel-tab { min-width: 54px; }
 }
