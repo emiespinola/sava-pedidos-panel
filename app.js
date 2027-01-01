@@ -2,15 +2,26 @@ const SUPABASE_URL = 'https://msxkucpvnjffzuuvzqnd.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_tZxKF30euHjKEkZqTgtvrA_9P_DvSJD';
 const THEME_KEY = 'sava_panel_theme_v1';
 const TELEMETRY_KEY = 'sava_panel_telemetry_v1';
-const PAYMENT_KEY = 'sava_payment_settings_v1';
 
 const STATUS_ORDER = ['nuevo', 'preparando', 'listo', 'en_camino', 'entregado'];
+const ALL_STATUSES = [...STATUS_ORDER, 'cancelado'];
+
 const STATUS_LABELS = {
   nuevo: 'Nuevo',
   preparando: 'Preparando',
   listo: 'Listo',
   en_camino: 'En camino',
-  entregado: 'Entregado'
+  entregado: 'Entregado',
+  cancelado: 'Cancelado'
+};
+
+const NOTICE_COLUMN_BY_STATUS = {
+  nuevo: 'aviso_nuevo',
+  preparando: 'aviso_preparando',
+  listo: 'aviso_listo',
+  en_camino: 'aviso_en_camino',
+  entregado: 'aviso_entregado',
+  cancelado: 'aviso_cancelado'
 };
 
 const NEXT_STATUS_LABELS = {
@@ -18,15 +29,19 @@ const NEXT_STATUS_LABELS = {
   preparando: 'Marcar Listo',
   listo: 'Pasar a En camino',
   en_camino: 'Marcar Entregado',
-  entregado: 'Entregado ✓'
+  entregado: 'Entregado ✓',
+  cancelado: 'Cancelado'
 };
 
-const DEFAULT_PAYMENT_SETTINGS = {
+const DEFAULT_CONFIG = {
+  id: 'default',
   alias: 'carnessava.mp',
   cbu: '',
-  holder: 'Carnes y Mariscos Sava',
-  bank: 'Mercado Pago',
-  adjustmentNote: 'por pesaje exacto de balanza o disponibilidad de stock'
+  titular: 'Carnes y Mariscos Sava',
+  banco: 'Mercado Pago',
+  nota_ajuste: 'por pesaje exacto de balanza o disponibilidad de stock',
+  wa_saludo: '¡Hola {cliente}!',
+  wa_mensaje_default: 'De Carnes y Mariscos Sava: actualización de tu pedido {codigo} (estado: {estado}).'
 };
 
 const sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
@@ -41,6 +56,7 @@ function todayIsoDate() {
 
 const state = {
   orders: [],
+  config: { ...DEFAULT_CONFIG },
   activeStatus: 'nuevo',
   viewMode: 'orders', // 'orders' | 'analytics'
   analyticsRange: 'day', // 'day' | 'week' | 'month' | 'date'
@@ -51,7 +67,7 @@ const state = {
   requestPaymentByOrder: new Set(),
   totalDraftByOrder: {},
   pendingWa: null,
-  paymentSettings: loadPaymentSettings(),
+  pendingCancelOrderId: null,
   telemetry: loadTelemetry(),
   realtimeChannel: null,
   audioCtx: null,
@@ -71,6 +87,7 @@ const els = {
   headerMenu: document.getElementById('headerMenu'),
   btnNavAnalytics: document.getElementById('btnNavAnalytics'),
   btnNavPayments: document.getElementById('btnNavPayments'),
+  btnNavWaConfig: document.getElementById('btnNavWaConfig'),
   btnToggleTheme: document.getElementById('btnToggleTheme'),
   themeLabel: document.getElementById('themeLabel'),
   btnLogout: document.getElementById('btnLogout'),
@@ -87,11 +104,23 @@ const els = {
   countListo: document.getElementById('countListo'),
   countEnCamino: document.getElementById('countEnCamino'),
   countEntregado: document.getElementById('countEntregado'),
+  countCancelado: document.getElementById('countCancelado'),
   modalBackdrop: document.getElementById('modalBackdrop'),
-  modalWaConfirm: document.getElementById('modalWaConfirm'),
-  waModalCopy: document.getElementById('waModalCopy'),
-  btnCancelWaResend: document.getElementById('btnCancelWaResend'),
-  btnConfirmWaResend: document.getElementById('btnConfirmWaResend'),
+  // Modal redactar / reenviar WhatsApp
+  modalWaCompose: document.getElementById('modalWaCompose'),
+  waComposeTitle: document.getElementById('waComposeTitle'),
+  waComposeMeta: document.getElementById('waComposeMeta'),
+  waComposeWarning: document.getElementById('waComposeWarning'),
+  waComposeText: document.getElementById('waComposeText'),
+  btnCancelWaCompose: document.getElementById('btnCancelWaCompose'),
+  btnSubmitWaCompose: document.getElementById('btnSubmitWaCompose'),
+  // Modal cancelar pedido
+  modalCancelOrder: document.getElementById('modalCancelOrder'),
+  cancelModalCopy: document.getElementById('cancelModalCopy'),
+  cancelReasonInput: document.getElementById('cancelReasonInput'),
+  cancelNotifyWaCheckbox: document.getElementById('cancelNotifyWaCheckbox'),
+  btnCancelOrderModal: document.getElementById('btnCancelOrderModal'),
+  // Modal métodos de pago
   modalPaymentSettings: document.getElementById('modalPaymentSettings'),
   payAlias: document.getElementById('payAlias'),
   payCbu: document.getElementById('payCbu'),
@@ -99,44 +128,75 @@ const els = {
   payBank: document.getElementById('payBank'),
   payAdjustmentNote: document.getElementById('payAdjustmentNote'),
   btnCancelPayment: document.getElementById('btnCancelPayment'),
+  // Modal plantilla WhatsApp por defecto
+  modalWaSettings: document.getElementById('modalWaSettings'),
+  waGreetingInput: document.getElementById('waGreetingInput'),
+  waDefaultMsgInput: document.getElementById('waDefaultMsgInput'),
+  btnCancelWaSettings: document.getElementById('btnCancelWaSettings'),
   toast: document.getElementById('toast')
 };
 
-// --- Configuración de pagos ---
-function loadPaymentSettings() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(PAYMENT_KEY));
-    if (raw && typeof raw === 'object') {
-      return { ...DEFAULT_PAYMENT_SETTINGS, ...raw };
-    }
-  } catch {
-    // Ignorar error
+// --- Configuración compartida en Supabase (tabla configuracion) ---
+async function fetchConfig() {
+  const { data, error } = await sbClient
+    .from('configuracion')
+    .select('*')
+    .eq('id', 'default')
+    .maybeSingle();
+
+  if (error) {
+    console.error('Error al cargar configuracion:', error);
+    return;
   }
-  return { ...DEFAULT_PAYMENT_SETTINGS };
+  if (data) {
+    state.config = { ...DEFAULT_CONFIG, ...data };
+  }
 }
 
-function savePaymentSettings(next) {
-  state.paymentSettings = { ...DEFAULT_PAYMENT_SETTINGS, ...next };
-  try {
-    localStorage.setItem(PAYMENT_KEY, JSON.stringify(state.paymentSettings));
-  } catch {
-    // Sin bloqueo
+async function saveConfigPatch(patch, successMsg = 'Configuración guardada') {
+  const next = { ...state.config, ...patch, id: 'default' };
+  const { error } = await sbClient
+    .from('configuracion')
+    .upsert(next, { onConflict: 'id' });
+
+  if (error) {
+    console.error(error);
+    showToast('No se pudo guardar en Supabase');
+    return false;
   }
+
+  state.config = next;
+  showToast(successMsg);
+  return true;
+}
+
+function closeAllModals() {
+  if (els.modalWaCompose) els.modalWaCompose.hidden = true;
+  if (els.modalCancelOrder) els.modalCancelOrder.hidden = true;
+  if (els.modalPaymentSettings) els.modalPaymentSettings.hidden = true;
+  if (els.modalWaSettings) els.modalWaSettings.hidden = true;
+  if (els.modalBackdrop) els.modalBackdrop.hidden = true;
+  state.pendingWa = null;
+  state.pendingCancelOrderId = null;
 }
 
 function openPaymentModal() {
-  if (els.payAlias) els.payAlias.value = state.paymentSettings.alias || '';
-  if (els.payCbu) els.payCbu.value = state.paymentSettings.cbu || '';
-  if (els.payHolder) els.payHolder.value = state.paymentSettings.holder || '';
-  if (els.payBank) els.payBank.value = state.paymentSettings.bank || '';
-  if (els.payAdjustmentNote) els.payAdjustmentNote.value = state.paymentSettings.adjustmentNote || '';
+  closeAllModals();
+  if (els.payAlias) els.payAlias.value = state.config.alias || '';
+  if (els.payCbu) els.payCbu.value = state.config.cbu || '';
+  if (els.payHolder) els.payHolder.value = state.config.titular || '';
+  if (els.payBank) els.payBank.value = state.config.banco || '';
+  if (els.payAdjustmentNote) els.payAdjustmentNote.value = state.config.nota_ajuste || '';
   if (els.modalBackdrop) els.modalBackdrop.hidden = false;
   if (els.modalPaymentSettings) els.modalPaymentSettings.hidden = false;
 }
 
-function closePaymentModal() {
-  if (els.modalPaymentSettings) els.modalPaymentSettings.hidden = true;
-  if (els.modalBackdrop) els.modalBackdrop.hidden = true;
+function openWaSettingsModal() {
+  closeAllModals();
+  if (els.waGreetingInput) els.waGreetingInput.value = state.config.wa_saludo || DEFAULT_CONFIG.wa_saludo;
+  if (els.waDefaultMsgInput) els.waDefaultMsgInput.value = state.config.wa_mensaje_default || DEFAULT_CONFIG.wa_mensaje_default;
+  if (els.modalBackdrop) els.modalBackdrop.hidden = false;
+  if (els.modalWaSettings) els.modalWaSettings.hidden = false;
 }
 
 // --- Telemetría local ---
@@ -243,18 +303,106 @@ function filterOrdersByRange(orders, range, anchorDateStr) {
   });
 }
 
-// --- Funciones de análisis ---
-function analyzeSales(orders) {
-  const totalOrders = orders.length;
-  const totalRevenue = orders.reduce((acc, o) => acc + (Number(o.total) || 0), 0);
-  const totalDiscount = orders.reduce((acc, o) => acc + (Number(o.descuento) || 0), 0);
-  const avgTicket = totalOrders ? totalRevenue / totalOrders : 0;
-  const clubOrders = orders.filter(o => Boolean(o.club_sava)).length;
-  return { totalOrders, totalRevenue, totalDiscount, avgTicket, clubOrders };
+// --- Funciones de análisis e-commerce (venta = estado entregado) ---
+function analyzeSales(allOrders) {
+  const delivered = allOrders.filter(o => o.estado === 'entregado');
+  const cancelled = allOrders.filter(o => o.estado === 'cancelado');
+  const active = allOrders.filter(o => !['entregado', 'cancelado'].includes(o.estado));
+
+  const totalOrders = allOrders.length;
+  const completedCount = delivered.length;
+  const cancelledCount = cancelled.length;
+  const activeCount = active.length;
+
+  const totalRevenue = delivered.reduce((acc, o) => acc + (Number(o.total) || 0), 0);
+  const totalDiscount = delivered.reduce((acc, o) => acc + (Number(o.descuento) || 0), 0);
+  const grossBeforeDiscount = totalRevenue + totalDiscount;
+  const avgTicket = completedCount ? totalRevenue / completedCount : 0;
+  const clubOrders = delivered.filter(o => Boolean(o.club_sava)).length;
+
+  const conversionRate = totalOrders ? (completedCount / totalOrders) * 100 : 0;
+  const cancellationRate = totalOrders ? (cancelledCount / totalOrders) * 100 : 0;
+  const lostRevenue = cancelled.reduce((acc, o) => acc + (Number(o.total) || 0), 0);
+
+  // Clientes únicos y recompra (sobre entregados)
+  const customerMap = {};
+  delivered.forEach(o => {
+    const key = normalizePhoneForWa(o.cliente_telefono) || String(o.cliente_nombre || '').trim().toLowerCase() || o.id;
+    customerMap[key] = (customerMap[key] || 0) + 1;
+  });
+  const uniqueCustomers = Object.keys(customerMap).length;
+  const repeatCustomers = Object.values(customerMap).filter(c => c > 1).length;
+  const repeatRate = uniqueCustomers ? (repeatCustomers / uniqueCustomers) * 100 : 0;
+  const avgRevenuePerCustomer = uniqueCustomers ? totalRevenue / uniqueCustomers : 0;
+
+  // Entrega: Envío vs Retiro (sobre entregados)
+  let shippingCount = 0;
+  let shippingRevenue = 0;
+  let pickupCount = 0;
+  let pickupRevenue = 0;
+  delivered.forEach(o => {
+    const isShip = String(o.entrega || '').toLowerCase().includes('envío')
+      || String(o.entrega || '').toLowerCase().includes('envio');
+    if (isShip) {
+      shippingCount++;
+      shippingRevenue += Number(o.total) || 0;
+    } else {
+      pickupCount++;
+      pickupRevenue += Number(o.total) || 0;
+    }
+  });
+
+  // Top productos (sobre entregados)
+  const productMap = {};
+  delivered.forEach(o => {
+    const list = Array.isArray(o.items) ? o.items : [];
+    list.forEach(it => {
+      const name = String(it.nombre || 'Sin nombre').trim();
+      const qty = Number(it.cantidad) || 0;
+      if (!productMap[name]) productMap[name] = { qty: 0, orders: 0 };
+      productMap[name].qty += qty;
+      productMap[name].orders += 1;
+    });
+  });
+  const topProducts = Object.entries(productMap)
+    .map(([name, info]) => ({ name, ...info }))
+    .sort((a, b) => b.orders - a.orders || b.qty - a.qty)
+    .slice(0, 5);
+
+  return {
+    totalOrders,
+    completedCount,
+    cancelledCount,
+    activeCount,
+    totalRevenue,
+    totalDiscount,
+    grossBeforeDiscount,
+    avgTicket,
+    clubOrders,
+    conversionRate,
+    cancellationRate,
+    lostRevenue,
+    uniqueCustomers,
+    repeatCustomers,
+    repeatRate,
+    avgRevenuePerCustomer,
+    shippingCount,
+    shippingRevenue,
+    pickupCount,
+    pickupRevenue,
+    topProducts
+  };
 }
 
 function analyzeStatusDistribution(orders) {
-  const counts = { nuevo: 0, preparando: 0, listo: 0, en_camino: 0, entregado: 0 };
+  const counts = {
+    nuevo: 0,
+    preparando: 0,
+    listo: 0,
+    en_camino: 0,
+    entregado: 0,
+    cancelado: 0
+  };
   orders.forEach(o => {
     if (counts[o.estado] !== undefined) counts[o.estado]++;
   });
@@ -297,9 +445,9 @@ function analyzeRollbacks(orders, telemetry) {
   return { count: list.length, rate };
 }
 
-function analyzePaymentMethods(orders) {
+function analyzePaymentMethods(deliveredOrders) {
   const map = {};
-  orders.forEach(o => {
+  deliveredOrders.forEach(o => {
     const key = (o.pago || 'Sin especificar').trim();
     if (!map[key]) map[key] = { count: 0, total: 0 };
     map[key].count++;
@@ -315,8 +463,9 @@ function buildSmartSummaries(sales, statusDist, execTimes, rollbacks, payments, 
     return [`No hay pedidos registrados para el período (${rangeLabel}).`];
   }
   const out = [
-    `Ventas (${rangeLabel}): ${sales.totalOrders} pedidos por ${formatMoney(sales.totalRevenue)} (ticket promedio ${formatMoney(sales.avgTicket)}).`,
-    `Estados: ${statusDist.counts.entregado} entregados y ${statusDist.active} activos (${statusDist.counts.nuevo} nuevos, ${statusDist.counts.listo} listos).`,
+    `Ventas confirmadas (${rangeLabel}): ${sales.completedCount} pedido(s) entregado(s) por ${formatMoney(sales.totalRevenue)} (ticket promedio ${formatMoney(sales.avgTicket)}).`,
+    `Embudo: conversión del ${sales.conversionRate.toFixed(1)}% (${sales.activeCount} en curso, ${sales.cancelledCount} cancelado(s) por ${formatMoney(sales.lostRevenue)}).`,
+    `Clientes: ${sales.uniqueCustomers} único(s) · recompra del ${sales.repeatRate.toFixed(1)}% · Club Sava: ${sales.clubOrders} venta(s).`,
     execTimes.avgFirstNotice !== null || execTimes.avgTotalDelivery !== null
       ? `Tiempos: primer aviso en ${formatDuration(execTimes.avgFirstNotice)} y entrega total en ${formatDuration(execTimes.avgTotalDelivery)}.`
       : 'Tiempos: se completan automáticamente al operar cambios de estado y avisos en el panel.',
@@ -325,7 +474,7 @@ function buildSmartSummaries(sales, statusDist, execTimes, rollbacks, payments, 
       : 'Retrocesos: 0 pedidos retrocedieron de estado.'
   ];
   if (payments.length) {
-    out.push(`Cobros: lidera ${payments[0].method} con ${payments[0].count} pedido(s) (${formatMoney(payments[0].total)}).`);
+    out.push(`Cobros en ventas entregadas: lidera ${payments[0].method} con ${payments[0].count} venta(s) (${formatMoney(payments[0].total)}).`);
   }
   return out;
 }
@@ -338,7 +487,7 @@ function showToast(msg) {
   if (state.toastTimer) clearTimeout(state.toastTimer);
   state.toastTimer = setTimeout(() => {
     els.toast?.classList.remove('is-open');
-  }, 2200);
+  }, 2400);
 }
 
 function playNewOrderChime() {
@@ -406,81 +555,149 @@ function hasAmountAdjustment(order) {
   return Math.abs(current - original) >= 1;
 }
 
-function buildWaStatusMessage(order, requestPayment = false) {
+function isNotifiedInStatus(order, status) {
+  const col = NOTICE_COLUMN_BY_STATUS[status || order?.estado];
+  if (!col) return false;
+  return Boolean(order?.[col]);
+}
+
+function interpolateTemplate(tpl, order, statusOverride = null) {
+  const statusKey = statusOverride || order?.estado || 'nuevo';
+  const vars = {
+    cliente: order?.cliente_nombre || 'cliente',
+    codigo: order?.codigo || '',
+    estado: STATUS_LABELS[statusKey] || statusKey,
+    total: formatMoney(order?.total)
+  };
+  return String(tpl || '').replace(/\{(cliente|codigo|estado|total)\}/g, (_, k) => vars[k]);
+}
+
+function buildWaStatusMessage(order, requestPayment = false, statusOverride = null) {
+  const status = statusOverride || order.estado;
   const name = order.cliente_nombre || 'cliente';
   const code = order.codigo || '';
   const isShipping = String(order.entrega || '').toLowerCase().includes('envío')
     || String(order.entrega || '').toLowerCase().includes('envio');
+  const greeting = interpolateTemplate(state.config.wa_saludo || DEFAULT_CONFIG.wa_saludo, order, status);
+  const adjustReason = state.config.nota_ajuste || DEFAULT_CONFIG.nota_ajuste;
 
-  switch (order.estado) {
+  switch (status) {
     case 'nuevo':
-      return `¡Hola ${name}! Recibimos tu pedido ${code} en Carnes y Mariscos Sava y en breve lo preparamos.`;
+      return `${greeting} Recibimos tu pedido ${code} en Carnes y Mariscos Sava y ya empezamos a prepararlo. Cualquier duda te avisamos por acá.`;
     case 'preparando':
-      return `De Carnes y Mariscos Sava: ya empezamos a preparar tu pedido ${code}. Cualquier duda te avisamos por acá.`;
+      return `${greeting} Ya estamos preparando tu pedido ${code} en Carnes y Mariscos Sava. Cualquier duda te avisamos por acá.`;
     case 'listo': {
-      const base = isShipping
-        ? `De Carnes y Mariscos Sava: tu pedido ${code} ya está listo y armado. Enseguida sale para envío.`
-        : `De Carnes y Mariscos Sava: tu pedido ${code} ya está listo para retirar por Av. Perón 802, Muñiz.`;
+      const lines = [
+        isShipping
+          ? `${greeting} Tu pedido ${code} ya está listo y armado. Enseguida sale para envío.`
+          : `${greeting} Tu pedido ${code} ya está listo para retirar por Av. Perón 802, Muñiz.`
+      ];
+
+      // Si hubo cambio de monto, se notifica siempre (se pida o no el pago)
+      if (hasAmountAdjustment(order)) {
+        const original = Number(order.total_original ?? order.subtotal ?? order.total) || 0;
+        lines.push('');
+        lines.push(`Nota: el monto se actualizó de ${formatMoney(original)} a ${formatMoney(order.total)} ${adjustReason}.`);
+      }
 
       if (requestPayment && isTransferOrder(order)) {
-        const pay = state.paymentSettings;
-        const lines = [
-          base,
-          '',
-          `Total a transferir: ${formatMoney(order.total)}`
-        ];
-        if (hasAmountAdjustment(order)) {
-          const reason = pay.adjustmentNote || 'pesaje exacto de balanza o disponibilidad de stock';
-          lines.push(`Nota: el monto se ajustó ${reason}.`);
-        }
-        lines.push(`Alias: ${pay.alias || '-'}`);
-        if (pay.cbu) lines.push(`CBU/CVU: ${pay.cbu}`);
-        if (pay.holder) lines.push(`Titular: ${pay.holder}`);
-        if (pay.bank) lines.push(`Banco: ${pay.bank}`);
+        lines.push('');
+        lines.push(`Total a transferir: ${formatMoney(order.total)}`);
+        lines.push(`Alias: ${state.config.alias || '-'}`);
+        if (state.config.cbu) lines.push(`CBU/CVU: ${state.config.cbu}`);
+        if (state.config.titular) lines.push(`Titular: ${state.config.titular}`);
+        if (state.config.banco) lines.push(`Banco: ${state.config.banco}`);
         lines.push('Por favor compartinos el comprobante por acá.');
-        return lines.join('\n');
       }
-      return base;
+      return lines.join('\n');
     }
     case 'en_camino':
       return isShipping
-        ? `De Carnes y Mariscos Sava: tu pedido ${code} ya salió en camino hacia tu domicilio.`
-        : `De Carnes y Mariscos Sava: ¡te estamos esperando! Tu pedido ${code} sigue listo para retirar por Av. Perón 802, Muñiz.`;
+        ? `${greeting} Tu pedido ${code} ya salió en camino hacia tu domicilio.`
+        : `${greeting} ¡Te estamos esperando! Tu pedido ${code} sigue listo para retirar por Av. Perón 802, Muñiz.`;
     case 'entregado':
-      return `De Carnes y Mariscos Sava: confirmamos la entrega de tu pedido ${code}. ¡Gracias por elegirnos!`;
-    default:
-      return `Actualización de tu pedido ${code} en Carnes y Mariscos Sava.`;
+      return `${greeting} Confirmamos la entrega de tu pedido ${code}. ¡Gracias por elegir Carnes y Mariscos Sava!`;
+    case 'cancelado': {
+      const motivo = String(order.motivo_cancelacion || '').trim();
+      const extra = motivo ? ` Motivo: ${motivo}.` : '';
+      return `${greeting} Te informamos que tu pedido ${code} fue cancelado.${extra} Si necesitás ayuda o querés volver a pedir, escribinos por acá.`;
+    }
+    default: {
+      const body = interpolateTemplate(state.config.wa_mensaje_default || DEFAULT_CONFIG.wa_mensaje_default, order, status);
+      return `${greeting} ${body}`.trim();
+    }
   }
 }
 
-function buildWaUrl(order, requestPayment = false) {
+function buildWaUrlWithText(order, messageText) {
   const waPhone = normalizePhoneForWa(order?.cliente_telefono);
   if (!waPhone) return '';
-  const waMsg = encodeURIComponent(buildWaStatusMessage(order, requestPayment));
-  return `https://wa.me/${waPhone}?text=${waMsg}`;
+  return `https://wa.me/${waPhone}?text=${encodeURIComponent(messageText)}`;
 }
 
-function openWaConfirmModal(order, requestPayment = false) {
-  state.pendingWa = { order, requestPayment };
-  if (els.waModalCopy) {
-    const label = STATUS_LABELS[order.estado] || order.estado;
-    els.waModalCopy.textContent = `Ya enviaste un aviso de WhatsApp para el pedido ${order.codigo} (${order.cliente_nombre}) en el estado "${label}".`;
+function openWaComposeModal(order, { requestPayment = false, advanceToPreparing = false, statusOverride = null } = {}) {
+  const waPhone = normalizePhoneForWa(order?.cliente_telefono);
+  if (!waPhone) {
+    showToast('Sin teléfono válido para WhatsApp');
+    return;
   }
+
+  closeAllModals();
+  const targetStatus = statusOverride || order.estado;
+  const alreadySent = isNotifiedInStatus(order, targetStatus);
+
+  state.pendingWa = {
+    order,
+    requestPayment,
+    advanceToPreparing,
+    statusForNotice: targetStatus
+  };
+
+  if (els.waComposeTitle) {
+    els.waComposeTitle.textContent = advanceToPreparing
+      ? 'Avisar y pasar a Preparando'
+      : (alreadySent ? 'Reenviar aviso por WhatsApp' : 'Aviso por WhatsApp');
+  }
+  if (els.waComposeMeta) {
+    els.waComposeMeta.textContent = `${order.codigo} · ${order.cliente_nombre} · Estado: ${STATUS_LABELS[targetStatus] || targetStatus}`;
+  }
+  if (els.waComposeWarning) {
+    if (alreadySent) {
+      els.waComposeWarning.hidden = false;
+      els.waComposeWarning.textContent = `Ya se envió un aviso en el estado "${STATUS_LABELS[targetStatus] || targetStatus}". Evitá repetir mensajes salvo que necesites reenviar o aclarar algo.`;
+    } else if (advanceToPreparing) {
+      els.waComposeWarning.hidden = false;
+      els.waComposeWarning.textContent = 'Al enviar este aviso, el pedido avanzará automáticamente a Preparando y quedará marcado como avisado.';
+    } else {
+      els.waComposeWarning.hidden = true;
+    }
+  }
+  if (els.waComposeText) {
+    els.waComposeText.value = buildWaStatusMessage(order, requestPayment, targetStatus);
+  }
+  if (els.btnSubmitWaCompose) {
+    els.btnSubmitWaCompose.textContent = advanceToPreparing
+      ? 'Enviar y pasar a Preparando'
+      : (alreadySent ? 'Reenviar WhatsApp' : 'Enviar WhatsApp');
+  }
+
   if (els.modalBackdrop) els.modalBackdrop.hidden = false;
-  if (els.modalWaConfirm) els.modalWaConfirm.hidden = false;
+  if (els.modalWaCompose) els.modalWaCompose.hidden = false;
 }
 
-function closeWaConfirmModal() {
-  state.pendingWa = null;
-  if (els.modalWaConfirm) els.modalWaConfirm.hidden = true;
-  if (els.modalBackdrop) els.modalBackdrop.hidden = true;
-}
-
-async function dispatchWaNotice(order, requestPayment = false) {
-  const url = buildWaUrl(order, requestPayment);
+async function dispatchWaNotice(order, messageText, { advanceToPreparing = false, statusForNotice = null } = {}) {
+  const url = buildWaUrlWithText(order, messageText);
   if (!url) {
     showToast('Sin teléfono válido para WhatsApp');
     return;
+  }
+
+  const noticeStatus = statusForNotice || order.estado;
+  const noticeCol = NOTICE_COLUMN_BY_STATUS[noticeStatus];
+  const patch = {};
+  if (noticeCol) patch[noticeCol] = true;
+  if (advanceToPreparing && order.estado === 'nuevo') {
+    patch.estado = 'preparando';
   }
 
   recordFirstNotice(order);
@@ -488,18 +705,39 @@ async function dispatchWaNotice(order, requestPayment = false) {
 
   const { error } = await sbClient
     .from('pedidos')
-    .update({ aviso_enviado: true })
+    .update(patch)
     .eq('id', order.id);
 
   if (error) {
     console.error(error);
-    showToast('No se pudo guardar el estado del aviso');
+    showToast('No se pudo actualizar el aviso en Supabase');
     return;
   }
 
-  state.orders = state.orders.map(o => (o.id === order.id ? { ...o, aviso_enviado: true } : o));
+  if (advanceToPreparing && order.estado === 'nuevo') {
+    recordStageTransition(order, 'nuevo', 'preparando');
+  }
+
+  state.orders = state.orders.map(o => (o.id === order.id ? { ...o, ...patch } : o));
+  updateCounts();
   renderActiveView();
-  showToast(`Aviso marcado en ${STATUS_LABELS[order.estado] || order.estado}`);
+  showToast(
+    advanceToPreparing && order.estado === 'nuevo'
+      ? 'Aviso enviado · movido a Preparando'
+      : `Aviso guardado en ${STATUS_LABELS[noticeStatus] || noticeStatus}`
+  );
+}
+
+function openCancelOrderModal(order) {
+  closeAllModals();
+  state.pendingCancelOrderId = order.id;
+  if (els.cancelModalCopy) {
+    els.cancelModalCopy.textContent = `Vas a cancelar el pedido ${order.codigo} de ${order.cliente_nombre} (${formatMoney(order.total)}).`;
+  }
+  if (els.cancelReasonInput) els.cancelReasonInput.value = order.motivo_cancelacion || '';
+  if (els.cancelNotifyWaCheckbox) els.cancelNotifyWaCheckbox.checked = true;
+  if (els.modalBackdrop) els.modalBackdrop.hidden = false;
+  if (els.modalCancelOrder) els.modalCancelOrder.hidden = false;
 }
 
 function getNextStatus(current) {
@@ -559,7 +797,7 @@ async function fetchOrders() {
     .from('pedidos')
     .select('*')
     .order('creado_en', { ascending: false })
-    .limit(200);
+    .limit(300);
 
   if (error) {
     console.error(error);
@@ -599,6 +837,16 @@ function subscribeRealtime() {
         renderActiveView();
       }
     )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'configuracion' },
+      payload => {
+        if (payload.new && payload.new.id === 'default') {
+          state.config = { ...DEFAULT_CONFIG, ...payload.new };
+          showToast('Configuración sincronizada');
+        }
+      }
+    )
     .subscribe(status => {
       if (!els.liveBadge) return;
       if (status === 'SUBSCRIBED') {
@@ -612,7 +860,14 @@ function subscribeRealtime() {
 }
 
 function updateCounts() {
-  const counts = { nuevo: 0, preparando: 0, listo: 0, en_camino: 0, entregado: 0 };
+  const counts = {
+    nuevo: 0,
+    preparando: 0,
+    listo: 0,
+    en_camino: 0,
+    entregado: 0,
+    cancelado: 0
+  };
   state.orders.forEach(o => {
     if (counts[o.estado] !== undefined) counts[o.estado]++;
   });
@@ -622,6 +877,7 @@ function updateCounts() {
   if (els.countListo) els.countListo.textContent = String(counts.listo);
   if (els.countEnCamino) els.countEnCamino.textContent = String(counts.en_camino);
   if (els.countEntregado) els.countEntregado.textContent = String(counts.entregado);
+  if (els.countCancelado) els.countCancelado.textContent = String(counts.cancelado);
 }
 
 function renderOrderItemsHtml(order) {
@@ -679,7 +935,8 @@ function renderOrderItemsHtml(order) {
 
 function syncSummaryButtonVisibility() {
   if (!els.btnSummaryView) return;
-  const supportsSummary = state.viewMode === 'orders' && state.activeStatus !== 'entregado';
+  const supportsSummary = state.viewMode === 'orders'
+    && !['entregado', 'cancelado'].includes(state.activeStatus);
   els.btnSummaryView.hidden = !supportsSummary;
   if (!supportsSummary) state.summaryMode = false;
   els.btnSummaryView.classList.toggle('is-active', state.summaryMode);
@@ -734,19 +991,26 @@ function renderOrders() {
     return;
   }
 
-  if (state.summaryMode && state.activeStatus !== 'entregado') {
+  if (state.summaryMode && !['entregado', 'cancelado'].includes(state.activeStatus)) {
     renderSummaryOrders(filtered);
     return;
   }
 
   els.ordersStack.innerHTML = filtered.map(order => {
     const isOpen = state.openIds.has(order.id);
-    const nextStatus = getNextStatus(order.estado);
-    const prevStatus = getPrevStatus(order.estado);
+    const isCancelled = order.estado === 'cancelado';
+    const nextStatus = isCancelled ? null : getNextStatus(order.estado);
+    const prevStatus = isCancelled ? 'nuevo' : getPrevStatus(order.estado);
     const waPhone = normalizePhoneForWa(order.cliente_telefono);
-    const waAlreadySent = Boolean(order.aviso_enviado);
+    const waAlreadySent = isNotifiedInStatus(order, order.estado);
     const isShipping = String(order.entrega || '').toLowerCase().includes('envío')
       || String(order.entrega || '').toLowerCase().includes('envio');
+
+    // En 'nuevo': no permitir avanzar a 'preparando' sin haber avisado antes
+    // (si retrocedió, aviso_nuevo o aviso_preparando ya quedó true, así que se habilita)
+    const mustNotifyBeforePrep = order.estado === 'nuevo'
+      && !Boolean(order.aviso_nuevo)
+      && !Boolean(order.aviso_preparando);
 
     const discountHtml = Number(order.descuento) > 0
       ? `<div class="order-summary-line"><span>Descuento</span><span>-${formatMoney(order.descuento)}</span></div>`
@@ -759,6 +1023,13 @@ function renderOrders() {
           <span class="meta-value" data-copy-phone="${escapeHtml(clubPhone || order.cliente_telefono || '')}" style="cursor:pointer;">
             ${escapeHtml(clubPhone || order.cliente_telefono || 'No indicado')} 📋
           </span>
+        </div>`
+      : '';
+
+    const cancelBannerHtml = isCancelled
+      ? `<div class="cancel-banner">
+          <strong>Pedido cancelado</strong>${order.cancelado_en ? ` · ${escapeHtml(formatHour(order.cancelado_en))} hs` : ''}
+          ${order.motivo_cancelacion ? `<br>Motivo: ${escapeHtml(order.motivo_cancelacion)}` : ''}
         </div>`
       : '';
 
@@ -790,12 +1061,86 @@ function renderOrders() {
         </label>`
       : '';
 
-    const waLabel = waAlreadySent
-      ? '✓ Avisado por WhatsApp (reenviar)'
-      : (showRequestPay && reqPayChecked ? 'Avisar y pedir pago (WA)' : 'Avisar WhatsApp');
+    let waLabel = 'Avisar WhatsApp';
+    if (isCancelled) {
+      waLabel = waAlreadySent ? '✓ Cancelación avisada (reenviar)' : 'Avisar cancelación (WA)';
+    } else if (mustNotifyBeforePrep) {
+      waLabel = 'Avisar WhatsApp y pasar a Preparando';
+    } else if (waAlreadySent) {
+      waLabel = '✓ Avisado en este estado (reenviar)';
+    } else if (showRequestPay && reqPayChecked) {
+      waLabel = 'Avisar y pedir pago (WA)';
+    }
+
+    const waClass = isCancelled
+      ? (waAlreadySent ? 'is-sent' : 'is-cancel')
+      : (waAlreadySent ? 'is-sent' : (showRequestPay && reqPayChecked ? 'is-pay' : ''));
+
+    const actionsHtml = isCancelled
+      ? `<div class="order-actions">
+          <div class="order-state-row">
+            <button
+              type="button"
+              class="btn-secondary"
+              data-set-status-id="${escapeHtml(order.id)}"
+              data-target-status="nuevo"
+            >
+              ↺ Reabrir en Nuevo
+            </button>
+            <button
+              type="button"
+              class="btn-wa ${waClass}"
+              data-wa-order-id="${escapeHtml(order.id)}"
+              ${waPhone ? '' : 'disabled'}
+            >
+              ${escapeHtml(waLabel)}
+            </button>
+          </div>
+        </div>`
+      : `<div class="order-actions">
+          <div class="order-state-row">
+            <button
+              type="button"
+              class="btn-secondary"
+              data-set-status-id="${escapeHtml(order.id)}"
+              data-target-status="${escapeHtml(prevStatus || '')}"
+              ${prevStatus ? '' : 'disabled'}
+            >
+              ← Anterior
+            </button>
+            <button
+              type="button"
+              class="btn-primary"
+              data-set-status-id="${escapeHtml(order.id)}"
+              data-target-status="${escapeHtml(nextStatus || '')}"
+              ${nextStatus && !mustNotifyBeforePrep ? '' : 'disabled'}
+            >
+              ${escapeHtml(NEXT_STATUS_LABELS[order.estado] || 'Entregado ✓')}
+            </button>
+          </div>
+          ${mustNotifyBeforePrep ? '<div class="action-hint">Avisá primero por WhatsApp para pasar el pedido a Preparando.</div>' : ''}
+          <div class="order-aux-row">
+            <button
+              type="button"
+              class="btn-wa ${waClass}"
+              data-wa-order-id="${escapeHtml(order.id)}"
+              ${waPhone ? '' : 'disabled'}
+            >
+              ${escapeHtml(waLabel)}
+            </button>
+            <button
+              type="button"
+              class="btn-cancel"
+              data-cancel-order-id="${escapeHtml(order.id)}"
+              title="Cancelar pedido"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>`;
 
     return `
-      <article class="order-pill-card glass ${isOpen ? 'is-open' : ''}" data-order-id="${escapeHtml(order.id)}">
+      <article class="order-pill-card glass ${isOpen ? 'is-open' : ''} ${isCancelled ? 'is-cancelled' : ''}" data-order-id="${escapeHtml(order.id)}">
         <button type="button" class="order-pill-header" data-toggle-order="${escapeHtml(order.id)}" aria-expanded="${isOpen}">
           <div class="order-pill-main">
             <span class="order-client-name">${escapeHtml(order.cliente_nombre)}</span>
@@ -806,6 +1151,7 @@ function renderOrders() {
               <span class="badge badge-${escapeHtml(order.estado)}">${escapeHtml(STATUS_LABELS[order.estado] || order.estado)}</span>
               <span class="badge">${isShipping ? 'Envío' : 'Retiro'}</span>
               ${order.club_sava ? '<span class="badge">★ Club</span>' : ''}
+              ${hasAmountAdjustment(order) ? '<span class="badge badge-preparando">Monto ajustado</span>' : ''}
             </div>
           </div>
           <div class="order-pill-right">
@@ -816,6 +1162,7 @@ function renderOrders() {
 
         <div class="order-drawer">
           <div class="order-drawer-inner">
+            ${cancelBannerHtml}
             <div class="order-meta-grid">
               <div class="meta-box">
                 <span class="meta-label">Pedido / Hora</span>
@@ -854,37 +1201,7 @@ function renderOrders() {
             </div>
 
             ${requestPayHtml}
-
-            <div class="order-actions">
-              <div class="order-state-row">
-                <button
-                  type="button"
-                  class="btn-secondary"
-                  data-set-status-id="${escapeHtml(order.id)}"
-                  data-target-status="${escapeHtml(prevStatus || '')}"
-                  ${prevStatus ? '' : 'disabled'}
-                >
-                  ← Anterior
-                </button>
-                <button
-                  type="button"
-                  class="btn-primary"
-                  data-set-status-id="${escapeHtml(order.id)}"
-                  data-target-status="${escapeHtml(nextStatus || '')}"
-                  ${nextStatus ? '' : 'disabled'}
-                >
-                  ${escapeHtml(NEXT_STATUS_LABELS[order.estado] || 'Entregado ✓')}
-                </button>
-              </div>
-              <button
-                type="button"
-                class="btn-wa ${waAlreadySent ? 'is-sent' : (showRequestPay && reqPayChecked ? 'is-pay' : '')}"
-                data-wa-order-id="${escapeHtml(order.id)}"
-                ${waPhone ? '' : 'disabled'}
-              >
-                ${escapeHtml(waLabel)}
-              </button>
-            </div>
+            ${actionsHtml}
           </div>
         </div>
       </article>
@@ -903,23 +1220,29 @@ function renderAnalytics() {
   if (!els.analyticsView) return;
   syncSummaryButtonVisibility();
   const rangeLabel = getRangeLabel();
-  if (els.ordersMeta) els.ordersMeta.textContent = `Análisis · ${rangeLabel}`;
+  if (els.ordersMeta) els.ordersMeta.textContent = `Análisis E-commerce · ${rangeLabel}`;
 
   const scopedOrders = filterOrdersByRange(state.orders, state.analyticsRange, state.analyticsDate);
+  const deliveredOrders = scopedOrders.filter(o => o.estado === 'entregado');
+
   const sales = analyzeSales(scopedOrders);
   const statusDist = analyzeStatusDistribution(scopedOrders);
   const execTimes = analyzeExecutionTimes(scopedOrders, state.telemetry);
   const rollbacks = analyzeRollbacks(scopedOrders, state.telemetry);
-  const payments = analyzePaymentMethods(scopedOrders);
+  const payments = analyzePaymentMethods(deliveredOrders);
   const summaries = buildSmartSummaries(sales, statusDist, execTimes, rollbacks, payments, rangeLabel);
 
   const paymentsHtml = payments.length
     ? payments.map(p => `<div class="analysis-row"><span>${escapeHtml(p.method)} (${p.count})</span><strong>${formatMoney(p.total)}</strong></div>`).join('')
-    : '<div class="analysis-row"><span>Sin datos de pago</span></div>';
+    : '<div class="analysis-row"><span>Sin ventas entregadas en este período</span></div>';
 
-  const statusHtml = STATUS_ORDER.map(st =>
+  const statusHtml = ALL_STATUSES.map(st =>
     `<div class="analysis-row"><span>${escapeHtml(STATUS_LABELS[st])}</span><strong>${statusDist.counts[st]}</strong></div>`
   ).join('');
+
+  const topProductsHtml = sales.topProducts.length
+    ? sales.topProducts.map(p => `<div class="analysis-row"><span>${escapeHtml(p.name)}</span><strong>${p.orders} ped. (${p.qty})</strong></div>`).join('')
+    : '<div class="analysis-row"><span>Sin productos vendidos aún</span></div>';
 
   els.analyticsView.innerHTML = `
     <div class="analytics-range-bar glass">
@@ -931,9 +1254,37 @@ function renderAnalytics() {
 
     <div class="analytics-grid">
       <div class="kpi-card glass">
-        <span class="kpi-label">Ventas</span>
+        <span class="kpi-label">Facturación (entregados)</span>
         <span class="kpi-value">${formatMoney(sales.totalRevenue)}</span>
-        <span class="kpi-note">${sales.totalOrders} pedidos · prom ${formatMoney(sales.avgTicket)}</span>
+        <span class="kpi-note">${sales.completedCount} venta(s) · dto. ${formatMoney(sales.totalDiscount)}</span>
+      </div>
+      <div class="kpi-card glass">
+        <span class="kpi-label">Ticket promedio (AOV)</span>
+        <span class="kpi-value">${formatMoney(sales.avgTicket)}</span>
+        <span class="kpi-note">Bruto previo dto.: ${formatMoney(sales.grossBeforeDiscount)}</span>
+      </div>
+      <div class="kpi-card glass">
+        <span class="kpi-label">Conversión</span>
+        <span class="kpi-value">${sales.conversionRate.toFixed(1)}%</span>
+        <span class="kpi-note">${sales.completedCount} de ${sales.totalOrders} pedidos</span>
+      </div>
+      <div class="kpi-card glass">
+        <span class="kpi-label">Cancelaciones</span>
+        <span class="kpi-value">${sales.cancellationRate.toFixed(1)}%</span>
+        <span class="kpi-note">${sales.cancelledCount} cancel. · ${formatMoney(sales.lostRevenue)}</span>
+      </div>
+    </div>
+
+    <div class="analytics-grid">
+      <div class="kpi-card glass">
+        <span class="kpi-label">Clientes únicos</span>
+        <span class="kpi-value">${sales.uniqueCustomers}</span>
+        <span class="kpi-note">Ingreso/cliente: ${formatMoney(sales.avgRevenuePerCustomer)}</span>
+      </div>
+      <div class="kpi-card glass">
+        <span class="kpi-label">Tasa de recompra</span>
+        <span class="kpi-value">${sales.repeatRate.toFixed(1)}%</span>
+        <span class="kpi-note">${sales.repeatCustomers} recurrente(s)</span>
       </div>
       <div class="kpi-card glass">
         <span class="kpi-label">1er aviso WA</span>
@@ -945,11 +1296,6 @@ function renderAnalytics() {
         <span class="kpi-value">${escapeHtml(formatDuration(execTimes.avgTotalDelivery))}</span>
         <span class="kpi-note">Nuevo → Entregado</span>
       </div>
-      <div class="kpi-card glass">
-        <span class="kpi-label">Retrocesos</span>
-        <span class="kpi-value">${rollbacks.count}</span>
-        <span class="kpi-note">${rollbacks.rate.toFixed(1)}% vueltas atrás</span>
-      </div>
     </div>
 
     <div class="analysis-section glass">
@@ -958,20 +1304,33 @@ function renderAnalytics() {
     </div>
 
     <div class="analysis-section glass">
-      <div class="analysis-title">Tiempos de ejecución</div>
+      <div class="analysis-title">Top productos vendidos (entregados)</div>
+      ${topProductsHtml}
+    </div>
+
+    <div class="analysis-section glass">
+      <div class="analysis-title">Modalidad de entrega (entregados)</div>
+      <div class="analysis-row"><span>Envío a domicilio (${sales.shippingCount})</span><strong>${formatMoney(sales.shippingRevenue)}</strong></div>
+      <div class="analysis-row"><span>Retiro en local (${sales.pickupCount})</span><strong>${formatMoney(sales.pickupRevenue)}</strong></div>
+      <div class="analysis-row"><span>Ventas Club Sava</span><strong>${sales.clubOrders}</strong></div>
+    </div>
+
+    <div class="analysis-section glass">
+      <div class="analysis-title">Métodos de pago (entregados)</div>
+      ${paymentsHtml}
+    </div>
+
+    <div class="analysis-section glass">
+      <div class="analysis-title">Tiempos de ejecución y calidad</div>
       <div class="analysis-row"><span>Ingreso → Preparando</span><strong>${escapeHtml(formatDuration(execTimes.avgToPrep))}</strong></div>
       <div class="analysis-row"><span>Preparando → Listo</span><strong>${escapeHtml(formatDuration(execTimes.avgPrepToReady))}</strong></div>
       <div class="analysis-row"><span>Ingreso → Entregado</span><strong>${escapeHtml(formatDuration(execTimes.avgTotalDelivery))}</strong></div>
+      <div class="analysis-row"><span>Retrocesos</span><strong>${rollbacks.count} (${rollbacks.rate.toFixed(1)}%)</strong></div>
     </div>
 
     <div class="analysis-section glass">
-      <div class="analysis-title">Análisis por estado</div>
+      <div class="analysis-title">Embudo por estado</div>
       ${statusHtml}
-    </div>
-
-    <div class="analysis-section glass">
-      <div class="analysis-title">Métodos de pago</div>
-      ${paymentsHtml}
     </div>
   `;
 }
@@ -1041,9 +1400,15 @@ async function updateOrderStatus(orderId, targetStatus) {
   const prevOrder = state.orders.find(o => o.id === orderId);
   const prevStatus = prevOrder?.estado || 'nuevo';
 
+  const patch = { estado: targetStatus };
+  if (targetStatus === 'nuevo' && prevStatus === 'cancelado') {
+    patch.motivo_cancelacion = null;
+    patch.cancelado_en = null;
+  }
+
   const { error } = await sbClient
     .from('pedidos')
-    .update({ estado: targetStatus, aviso_enviado: false })
+    .update(patch)
     .eq('id', orderId);
 
   if (error) {
@@ -1056,12 +1421,43 @@ async function updateOrderStatus(orderId, targetStatus) {
   if (prevOrder) recordStageTransition(prevOrder, prevStatus, targetStatus);
   state.requestPaymentByOrder.delete(orderId);
 
-  state.orders = state.orders.map(o =>
-    o.id === orderId ? { ...o, estado: targetStatus, aviso_enviado: false } : o
-  );
+  state.orders = state.orders.map(o => (o.id === orderId ? { ...o, ...patch } : o));
   updateCounts();
   renderActiveView();
   showToast(`Pedido movido a ${STATUS_LABELS[targetStatus]}`);
+}
+
+async function cancelOrder(orderId, reason, notifyWa) {
+  const order = state.orders.find(o => o.id === orderId);
+  if (!order) return;
+
+  const patch = {
+    estado: 'cancelado',
+    motivo_cancelacion: reason || null,
+    cancelado_en: new Date().toISOString()
+  };
+
+  const { error } = await sbClient
+    .from('pedidos')
+    .update(patch)
+    .eq('id', orderId);
+
+  if (error) {
+    console.error(error);
+    showToast('No se pudo cancelar el pedido');
+    return;
+  }
+
+  const updatedOrder = { ...order, ...patch };
+  state.orders = state.orders.map(o => (o.id === orderId ? updatedOrder : o));
+  state.requestPaymentByOrder.delete(orderId);
+  updateCounts();
+  renderActiveView();
+  showToast(`Pedido ${order.codigo} cancelado`);
+
+  if (notifyWa) {
+    openWaComposeModal(updatedOrder, { statusOverride: 'cancelado' });
+  }
 }
 
 // --- Gestos y eventos de pedidos ---
@@ -1142,13 +1538,22 @@ els.ordersStack?.addEventListener('click', e => {
     return;
   }
 
+  const cancelBtn = e.target.closest('[data-cancel-order-id]');
+  if (cancelBtn) {
+    const order = state.orders.find(o => o.id === cancelBtn.dataset.cancelOrderId);
+    if (order) openCancelOrderModal(order);
+    return;
+  }
+
   const waBtn = e.target.closest('[data-wa-order-id]');
   if (waBtn) {
     const order = state.orders.find(o => o.id === waBtn.dataset.waOrderId);
     if (!order) return;
     const reqPay = order.estado === 'listo' && isTransferOrder(order) && state.requestPaymentByOrder.has(order.id);
-    if (Boolean(order.aviso_enviado)) openWaConfirmModal(order, reqPay);
-    else dispatchWaNotice(order, reqPay);
+    const advanceToPreparing = order.estado === 'nuevo'
+      && !Boolean(order.aviso_nuevo)
+      && !Boolean(order.aviso_preparando);
+    openWaComposeModal(order, { requestPayment: reqPay, advanceToPreparing });
     return;
   }
 
@@ -1183,7 +1588,7 @@ els.analyticsView?.addEventListener('change', e => {
   renderAnalytics();
 });
 
-// --- Menú, pagos, modal y dock ---
+// --- Menú, modales y dock ---
 els.btnMenuToggle?.addEventListener('click', e => {
   e.stopPropagation();
   const isOpen = els.headerMenu?.classList.contains('is-open');
@@ -1208,34 +1613,65 @@ els.btnNavPayments?.addEventListener('click', () => {
   openPaymentModal();
 });
 
-els.btnCancelPayment?.addEventListener('click', closePaymentModal);
-els.modalPaymentSettings?.addEventListener('submit', e => {
+els.btnNavWaConfig?.addEventListener('click', () => {
+  setMenuOpen(false);
+  openWaSettingsModal();
+});
+
+els.btnCancelPayment?.addEventListener('click', closeAllModals);
+els.modalPaymentSettings?.addEventListener('submit', async e => {
   e.preventDefault();
-  savePaymentSettings({
+  const ok = await saveConfigPatch({
     alias: (els.payAlias?.value || '').trim(),
     cbu: (els.payCbu?.value || '').trim(),
-    holder: (els.payHolder?.value || '').trim(),
-    bank: (els.payBank?.value || '').trim(),
-    adjustmentNote: (els.payAdjustmentNote?.value || '').trim()
-  });
-  closePaymentModal();
-  showToast('Métodos de pago guardados');
+    titular: (els.payHolder?.value || '').trim(),
+    banco: (els.payBank?.value || '').trim(),
+    nota_ajuste: (els.payAdjustmentNote?.value || '').trim()
+  }, 'Métodos de pago guardados en todos los dispositivos');
+  if (ok) closeAllModals();
 });
+
+els.btnCancelWaSettings?.addEventListener('click', closeAllModals);
+els.modalWaSettings?.addEventListener('submit', async e => {
+  e.preventDefault();
+  const ok = await saveConfigPatch({
+    wa_saludo: (els.waGreetingInput?.value || '').trim() || DEFAULT_CONFIG.wa_saludo,
+    wa_mensaje_default: (els.waDefaultMsgInput?.value || '').trim() || DEFAULT_CONFIG.wa_mensaje_default
+  }, 'Plantilla de WhatsApp actualizada');
+  if (ok) closeAllModals();
+});
+
+els.btnCancelWaCompose?.addEventListener('click', closeAllModals);
+els.modalWaCompose?.addEventListener('submit', async e => {
+  e.preventDefault();
+  const pending = state.pendingWa;
+  const text = (els.waComposeText?.value || '').trim();
+  closeAllModals();
+  if (pending?.order && text) {
+    await dispatchWaNotice(pending.order, text, {
+      advanceToPreparing: pending.advanceToPreparing,
+      statusForNotice: pending.statusForNotice
+    });
+  }
+});
+
+els.btnCancelOrderModal?.addEventListener('click', closeAllModals);
+els.modalCancelOrder?.addEventListener('submit', async e => {
+  e.preventDefault();
+  const orderId = state.pendingCancelOrderId;
+  const reason = (els.cancelReasonInput?.value || '').trim();
+  const notifyWa = Boolean(els.cancelNotifyWaCheckbox?.checked);
+  closeAllModals();
+  if (orderId) {
+    await cancelOrder(orderId, reason, notifyWa);
+  }
+});
+
+els.modalBackdrop?.addEventListener('click', closeAllModals);
 
 els.btnSummaryView?.addEventListener('click', () => {
   state.summaryMode = !state.summaryMode;
   renderOrders();
-});
-
-els.btnCancelWaResend?.addEventListener('click', closeWaConfirmModal);
-els.modalBackdrop?.addEventListener('click', () => {
-  closeWaConfirmModal();
-  closePaymentModal();
-});
-els.btnConfirmWaResend?.addEventListener('click', () => {
-  const pending = state.pendingWa;
-  closeWaConfirmModal();
-  if (pending?.order) dispatchWaNotice(pending.order, pending.requestPayment);
 });
 
 els.dockBtns.forEach(btn => {
@@ -1262,7 +1698,7 @@ els.btnToggleTheme?.addEventListener('click', () => {
 els.btnRefresh?.addEventListener('click', async () => {
   els.btnRefresh.classList.add('is-spinning');
   showToast('Actualizando...');
-  await fetchOrders();
+  await Promise.all([fetchOrders(), fetchConfig()]);
   setTimeout(() => els.btnRefresh?.classList.remove('is-spinning'), 560);
   showToast('Pedidos al día');
 });
@@ -1302,7 +1738,7 @@ els.loginForm?.addEventListener('submit', async e => {
   }
 
   showPanel();
-  await fetchOrders();
+  await Promise.all([fetchOrders(), fetchConfig()]);
   subscribeRealtime();
 });
 
@@ -1311,7 +1747,7 @@ els.loginForm?.addEventListener('submit', async e => {
   const { data } = await sbClient.auth.getSession();
   if (data?.session) {
     showPanel();
-    await fetchOrders();
+    await Promise.all([fetchOrders(), fetchConfig()]);
     subscribeRealtime();
   } else {
     showLogin();
