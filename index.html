@@ -27,7 +27,7 @@
         </div>
       </div>
 
-      <label style="display: flex; flex-direction: column; gap: 5px; font-size: 0.82rem; color: var(--text-secondary);">
+      <label class="modal-field">
         <span>Correo</span>
         <input
           type="email"
@@ -39,7 +39,7 @@
         />
       </label>
 
-      <label style="display: flex; flex-direction: column; gap: 5px; font-size: 0.82rem; color: var(--text-secondary);">
+      <label class="modal-field">
         <span>Contraseña</span>
         <input
           type="password"
@@ -73,8 +73,8 @@
       </div>
 
       <div class="topbar-actions">
-        <button type="button" id="btnRefresh" class="header-action-btn" aria-label="Actualizar pedidos">
-          Actualizar
+        <button type="button" id="btnRefresh" class="header-icon-btn" aria-label="Actualizar pedidos" title="Actualizar">
+          ↻
         </button>
         <button
           type="button"
@@ -90,6 +90,10 @@
           <button type="button" id="btnNavAnalytics" class="menu-item-btn" role="menuitem">
             <span>Análisis</span>
             <span class="count-meta">Métricas</span>
+          </button>
+          <button type="button" id="btnNavPayments" class="menu-item-btn" role="menuitem">
+            <span>Métodos de Pago</span>
+            <span class="count-meta">Transferencia</span>
           </button>
           <button type="button" id="btnToggleTheme" class="menu-item-btn" role="menuitem">
             <span>Modo claro / oscuro</span>
@@ -154,10 +158,12 @@
     </nav>
   </div>
 
-  <!-- MODAL ADVERTENCIA DE AVISO DUPLICADO -->
+  <!-- BACKDROP COMPARTIDO -->
   <div id="modalBackdrop" class="modal-backdrop" hidden></div>
+
+  <!-- MODAL ADVERTENCIA DE AVISO DUPLICADO -->
   <div id="modalWaConfirm" class="glass-modal glass" hidden role="dialog" aria-modal="true" aria-labelledby="waModalTitle">
-    <h2 id="waModalTitle" class="modal-title">Ya se avisó en este estado</h2>
+    <h2 id="waModalTitle" class="modal-title is-warn">Ya se avisó en este estado</h2>
     <p id="waModalCopy" class="modal-copy">
       Ya enviaste un aviso de WhatsApp para este pedido en el estado actual.
     </p>
@@ -169,6 +175,49 @@
       <button type="button" id="btnConfirmWaResend" class="btn-wa">Enviar igual</button>
     </div>
   </div>
+
+  <!-- MODAL MÉTODOS DE PAGO (TRANSFERENCIA) -->
+  <form id="modalPaymentSettings" class="glass-modal glass" hidden role="dialog" aria-modal="true" aria-labelledby="payModalTitle">
+    <h2 id="payModalTitle" class="modal-title">Métodos de Pago</h2>
+    <p class="modal-copy" style="color: var(--text-secondary);">
+      Estos datos se usan al enviar el aviso de pago por WhatsApp en pedidos de transferencia.
+    </p>
+
+    <label class="modal-field">
+      <span>Alias</span>
+      <input type="text" id="payAlias" class="input-field" placeholder="carnessava.mp" required />
+    </label>
+
+    <label class="modal-field">
+      <span>CBU / CVU</span>
+      <input type="text" id="payCbu" class="input-field" placeholder="00000031000..." />
+    </label>
+
+    <label class="modal-field">
+      <span>Titular</span>
+      <input type="text" id="payHolder" class="input-field" placeholder="Carnes y Mariscos Sava" />
+    </label>
+
+    <label class="modal-field">
+      <span>Banco / Billetera</span>
+      <input type="text" id="payBank" class="input-field" placeholder="Mercado Pago / Banco" />
+    </label>
+
+    <label class="modal-field">
+      <span>Aclaración por defecto si hubo cambios</span>
+      <input
+        type="text"
+        id="payAdjustmentNote"
+        class="input-field"
+        placeholder="por pesaje exacto de balanza o disponibilidad de stock"
+      />
+    </label>
+
+    <div class="modal-actions">
+      <button type="button" id="btnCancelPayment" class="btn-secondary">Cancelar</button>
+      <button type="submit" class="btn-primary">Guardar</button>
+    </div>
+  </form>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
