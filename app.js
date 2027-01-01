@@ -1,6 +1,7 @@
 const SUPABASE_URL = 'https://msxkucpvnjffzuuvzqnd.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_tZxKF30euHjKEkZqTgtvrA_9P_DvSJD';
 const THEME_KEY = 'sava_panel_theme_v1';
+const TELEMETRY_KEY = 'sava_panel_telemetry_v1';
 
 const STATUS_ORDER = ['nuevo', 'preparando', 'listo', 'en_camino', 'entregado'];
 const STATUS_LABELS = {
@@ -24,9 +25,12 @@ const sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE
 const state = {
   orders: [],
   activeStatus: 'nuevo',
+  viewMode: 'orders', // 'orders' | 'analytics'
+  summaryMode: false,
   search: '',
   openIds: new Set(),
   pendingWa: null,
+  telemetry: loadTelemetry(),
   realtimeChannel: null,
   audioCtx: null,
   toastTimer: null
@@ -40,14 +44,20 @@ const els = {
   loginError: document.getElementById('loginError'),
   btnLogin: document.getElementById('btnLogin'),
   panelView: document.getElementById('panelView'),
-  btnToggleTheme: document.getElementById('btnToggleTheme'),
-  themeIcon: document.getElementById('themeIcon'),
   btnRefresh: document.getElementById('btnRefresh'),
+  btnMenuToggle: document.getElementById('btnMenuToggle'),
+  headerMenu: document.getElementById('headerMenu'),
+  btnNavAnalytics: document.getElementById('btnNavAnalytics'),
+  btnToggleTheme: document.getElementById('btnToggleTheme'),
+  themeLabel: document.getElementById('themeLabel'),
   btnLogout: document.getElementById('btnLogout'),
   liveBadge: document.getElementById('liveBadge'),
   ordersMeta: document.getElementById('ordersMeta'),
+  btnSummaryView: document.getElementById('btnSummaryView'),
+  ordersToolbar: document.getElementById('ordersToolbar'),
   searchInput: document.getElementById('searchInput'),
   ordersStack: document.getElementById('ordersStack'),
+  analyticsView: document.getElementById('analyticsView'),
   dockBtns: document.querySelectorAll('.dock-btn'),
   countNuevo: document.getElementById('countNuevo'),
   countPreparando: document.getElementById('countPreparando'),
@@ -62,6 +72,188 @@ const els = {
   toast: document.getElementById('toast')
 };
 
+// --- Telemetría local de tiempos y retrocesos ---
+function loadTelemetry() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TELEMETRY_KEY));
+    if (raw && typeof raw === 'object') {
+      return {
+        firstNoticeMs: raw.firstNoticeMs || {},
+        stageTimestamps: raw.stageTimestamps || {},
+        rollbacks: Array.isArray(raw.rollbacks) ? raw.rollbacks : []
+      };
+    }
+  } catch {
+    // Ignorar errores de parseo
+  }
+  return { firstNoticeMs: {}, stageTimestamps: {}, rollbacks: [] };
+}
+
+function saveTelemetry() {
+  try {
+    localStorage.setItem(TELEMETRY_KEY, JSON.stringify(state.telemetry));
+  } catch {
+    // Sin bloqueo
+  }
+}
+
+function recordFirstNotice(order) {
+  if (!order?.id) return;
+  if (state.telemetry.firstNoticeMs[order.id]) return;
+  const created = new Date(order.creado_en || Date.now()).getTime();
+  const elapsed = Math.max(0, Date.now() - (Number.isNaN(created) ? Date.now() : created));
+  state.telemetry.firstNoticeMs[order.id] = elapsed;
+  saveTelemetry();
+}
+
+function recordStageTransition(order, prevStatus, nextStatus) {
+  if (!order?.id) return;
+  const now = Date.now();
+  const map = state.telemetry.stageTimestamps[order.id] || {};
+  if (!map.nuevo) {
+    const created = new Date(order.creado_en || now).getTime();
+    map.nuevo = Number.isNaN(created) ? now : created;
+  }
+  map[nextStatus] = now;
+  state.telemetry.stageTimestamps[order.id] = map;
+
+  const prevIdx = STATUS_ORDER.indexOf(prevStatus);
+  const nextIdx = STATUS_ORDER.indexOf(nextStatus);
+  if (prevIdx >= 0 && nextIdx >= 0 && nextIdx < prevIdx) {
+    state.telemetry.rollbacks.push({
+      id: order.id,
+      codigo: order.codigo,
+      cliente: order.cliente_nombre,
+      from: prevStatus,
+      to: nextStatus,
+      at: now
+    });
+  }
+  saveTelemetry();
+}
+
+function formatDuration(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return 'Sin datos';
+  const totalMin = Math.round(ms / 60000);
+  if (totalMin < 1) return '< 1 min';
+  if (totalMin < 60) return `${totalMin} min`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return `${h}h ${m}m`;
+}
+
+// --- Funciones de análisis ---
+function analyzeSales(orders) {
+  const totalOrders = orders.length;
+  const totalRevenue = orders.reduce((acc, o) => acc + (Number(o.total) || 0), 0);
+  const totalDiscount = orders.reduce((acc, o) => acc + (Number(o.descuento) || 0), 0);
+  const avgTicket = totalOrders ? totalRevenue / totalOrders : 0;
+  const clubOrders = orders.filter(o => Boolean(o.club_sava)).length;
+  return { totalOrders, totalRevenue, totalDiscount, avgTicket, clubOrders };
+}
+
+function analyzeStatusDistribution(orders) {
+  const counts = { nuevo: 0, preparando: 0, listo: 0, en_camino: 0, entregado: 0 };
+  orders.forEach(o => {
+    if (counts[o.estado] !== undefined) counts[o.estado]++;
+  });
+  const active = counts.nuevo + counts.preparando + counts.listo + counts.en_camino;
+  return { counts, active };
+}
+
+function analyzeExecutionTimes(orders, telemetry) {
+  const firstNoticeVals = [];
+  const prepVals = [];
+  const readyVals = [];
+  const deliveryVals = [];
+
+  orders.forEach(o => {
+    const notice = telemetry.firstNoticeMs?.[o.id];
+    if (typeof notice === 'number') firstNoticeVals.push(notice);
+
+    const st = telemetry.stageTimestamps?.[o.id];
+    if (!st) return;
+    const base = st.nuevo || new Date(o.creado_en || 0).getTime();
+    if (!base) return;
+    if (st.preparando) prepVals.push(Math.max(0, st.preparando - base));
+    if (st.listo && st.preparando) readyVals.push(Math.max(0, st.listo - st.preparando));
+    if (st.entregado) deliveryVals.push(Math.max(0, st.entregado - base));
+  });
+
+  const avg = arr => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+
+  return {
+    avgFirstNotice: avg(firstNoticeVals),
+    avgToPrep: avg(prepVals),
+    avgPrepToReady: avg(readyVals),
+    avgTotalDelivery: avg(deliveryVals),
+    samples: firstNoticeVals.length + deliveryVals.length
+  };
+}
+
+function analyzeRollbacks(orders, telemetry) {
+  const list = Array.isArray(telemetry.rollbacks) ? telemetry.rollbacks : [];
+  const byOrder = {};
+  list.forEach(r => {
+    byOrder[r.codigo || r.id] = (byOrder[r.codigo || r.id] || 0) + 1;
+  });
+  const rate = orders.length ? (list.length / orders.length) * 100 : 0;
+  return { count: list.length, rate, recent: list.slice(-5).reverse(), byOrder };
+}
+
+function analyzePaymentMethods(orders) {
+  const map = {};
+  orders.forEach(o => {
+    const key = (o.pago || 'Sin especificar').trim();
+    if (!map[key]) map[key] = { count: 0, total: 0 };
+    map[key].count++;
+    map[key].total += Number(o.total) || 0;
+  });
+  return Object.entries(map)
+    .map(([method, data]) => ({ method, ...data }))
+    .sort((a, b) => b.total - a.total);
+}
+
+function buildSmartSummaries(sales, statusDist, execTimes, rollbacks, payments) {
+  const summaries = [];
+
+  if (sales.totalOrders === 0) {
+    return ['Todavía no hay pedidos registrados para generar resúmenes.'];
+  }
+
+  summaries.push(
+    `Ventas: ${sales.totalOrders} pedidos por ${formatMoney(sales.totalRevenue)} (ticket promedio ${formatMoney(sales.avgTicket)}).`
+  );
+
+  summaries.push(
+    `Estados: ${statusDist.counts.entregado} entregados y ${statusDist.active} activos en mostrador (${statusDist.counts.nuevo} nuevos, ${statusDist.counts.listo} listos).`
+  );
+
+  if (execTimes.avgFirstNotice !== null || execTimes.avgTotalDelivery !== null) {
+    summaries.push(
+      `Tiempos: primer aviso promedio en ${formatDuration(execTimes.avgFirstNotice)} y entrega total en ${formatDuration(execTimes.avgTotalDelivery)}.`
+    );
+  } else {
+    summaries.push('Tiempos: los promedios de aviso y entrega se afinan a medida que operás cambios de estado en este dispositivo.');
+  }
+
+  if (rollbacks.count > 0) {
+    summaries.push(
+      `Retrocesos: se registraron ${rollbacks.count} vuelta(s) atrás (${rollbacks.rate.toFixed(1)}% del total). Revisá si hay confusiones entre Listo y En camino.`
+    );
+  } else {
+    summaries.push('Retrocesos: 0 pedidos retrocedieron de estado. Flujo limpio.');
+  }
+
+  if (payments.length) {
+    const top = payments[0];
+    summaries.push(`Cobros: lidera ${top.method} con ${top.count} pedido(s) (${formatMoney(top.total)}).`);
+  }
+
+  return summaries;
+}
+
+// --- Utilidades ---
 function showToast(msg) {
   if (!els.toast) return;
   els.toast.textContent = msg;
@@ -95,7 +287,7 @@ function playNewOrderChime() {
       osc.stop(now + i * 0.14 + 0.3);
     });
   } catch {
-    // Sin bloqueo si el navegador restringe audio
+    // Sin bloqueo
   }
 }
 
@@ -183,6 +375,7 @@ async function dispatchWaNotice(order) {
     return;
   }
 
+  recordFirstNotice(order);
   window.open(url, '_blank', 'noopener');
 
   const { error } = await sbClient
@@ -197,7 +390,7 @@ async function dispatchWaNotice(order) {
   }
 
   state.orders = state.orders.map(o => (o.id === order.id ? { ...o, aviso_enviado: true } : o));
-  renderOrders();
+  renderActiveView();
   showToast(`Aviso marcado en ${STATUS_LABELS[order.estado] || order.estado}`);
 }
 
@@ -213,7 +406,13 @@ function getPrevStatus(current) {
   return STATUS_ORDER[idx - 1];
 }
 
-// --- Tema claro / oscuro ---
+// --- Menú y tema ---
+function setMenuOpen(open) {
+  if (!els.headerMenu || !els.btnMenuToggle) return;
+  els.headerMenu.classList.toggle('is-open', open);
+  els.btnMenuToggle.setAttribute('aria-expanded', String(open));
+}
+
 function applyTheme(theme) {
   const isLight = theme === 'light';
   if (isLight) {
@@ -221,7 +420,7 @@ function applyTheme(theme) {
   } else {
     document.documentElement.removeAttribute('data-theme');
   }
-  if (els.themeIcon) els.themeIcon.textContent = isLight ? '🌙' : '☀️';
+  if (els.themeLabel) els.themeLabel.textContent = isLight ? 'Claro' : 'Oscuro';
   localStorage.setItem(THEME_KEY, theme);
 }
 
@@ -235,7 +434,7 @@ function initTheme() {
   applyTheme(prefersLight ? 'light' : 'dark');
 }
 
-// --- Auth + carga inicial ---
+// --- Auth + Realtime ---
 function showLogin(errorMsg = '') {
   if (els.panelView) els.panelView.hidden = true;
   if (els.loginView) els.loginView.hidden = false;
@@ -264,7 +463,7 @@ async function fetchOrders() {
   }
   state.orders = Array.isArray(data) ? data : [];
   updateCounts();
-  renderOrders();
+  renderActiveView();
 }
 
 function subscribeRealtime() {
@@ -292,7 +491,7 @@ function subscribeRealtime() {
           state.orders = state.orders.filter(o => o.id !== payload.old.id);
         }
         updateCounts();
-        renderOrders();
+        renderActiveView();
       }
     )
     .subscribe(status => {
@@ -308,13 +507,7 @@ function subscribeRealtime() {
 }
 
 function updateCounts() {
-  const counts = {
-    nuevo: 0,
-    preparando: 0,
-    listo: 0,
-    en_camino: 0,
-    entregado: 0
-  };
+  const counts = { nuevo: 0, preparando: 0, listo: 0, en_camino: 0, entregado: 0 };
   state.orders.forEach(o => {
     if (counts[o.estado] !== undefined) counts[o.estado]++;
   });
@@ -328,9 +521,7 @@ function updateCounts() {
 
 function renderOrderItemsHtml(items) {
   const list = Array.isArray(items) ? items : [];
-  if (!list.length) {
-    return '<div class="order-item-row"><span>Sin detalle de ítems</span></div>';
-  }
+  if (!list.length) return '<div class="order-item-row"><span>Sin detalle de ítems</span></div>';
 
   return list.map(it => {
     const isCombo = it.tipo_venta === 'combo' || String(it.categoria || '').toLowerCase() === 'combos';
@@ -346,9 +537,7 @@ function renderOrderItemsHtml(items) {
       }).join('<br>')}</div>`
       : '';
 
-    const noteHtml = it.nota
-      ? `<div class="order-item-note">Nota: ${escapeHtml(it.nota)}</div>`
-      : '';
+    const noteHtml = it.nota ? `<div class="order-item-note">Nota: ${escapeHtml(it.nota)}</div>` : '';
 
     return `
       <div class="order-item-row">
@@ -361,10 +550,46 @@ function renderOrderItemsHtml(items) {
   }).join('');
 }
 
+function syncSummaryButtonVisibility() {
+  if (!els.btnSummaryView) return;
+  const supportsSummary = state.viewMode === 'orders' && state.activeStatus !== 'entregado';
+  els.btnSummaryView.hidden = !supportsSummary;
+  if (!supportsSummary) state.summaryMode = false;
+  els.btnSummaryView.classList.toggle('is-active', state.summaryMode);
+  els.btnSummaryView.textContent = state.summaryMode ? 'Vista normal' : 'Vista resumida';
+}
+
+function renderSummaryOrders(filtered) {
+  const oldestFirst = [...filtered].sort((a, b) => new Date(a.creado_en || 0) - new Date(b.creado_en || 0));
+
+  els.ordersStack.innerHTML = oldestFirst.map(order => {
+    const list = Array.isArray(order.items) ? order.items : [];
+    const itemsText = list.length
+      ? list.map(it => {
+        const isCombo = it.tipo_venta === 'combo' || String(it.categoria || '').toLowerCase() === 'combos';
+        const qty = isCombo ? `${it.cantidad} combo` : (it.tipo_venta === 'peso' ? `${it.cantidad} kg` : `${it.cantidad} un`);
+        return `<div>• ${escapeHtml(qty)} ${escapeHtml(it.nombre)}</div>`;
+      }).join('')
+      : '<div>Sin detalle</div>';
+
+    return `
+      <article class="summary-card glass">
+        <div class="summary-card-top">
+          <span class="summary-client">${escapeHtml(order.cliente_nombre)}</span>
+          <span class="summary-code">${escapeHtml(order.codigo)} · ${escapeHtml(formatHour(order.creado_en))} hs</span>
+        </div>
+        <div class="summary-delivery">Entrega: ${escapeHtml(order.entrega || '-')}</div>
+        <div class="summary-items">${itemsText}</div>
+      </article>
+    `;
+  }).join('');
+}
+
 function renderOrders() {
   if (!els.ordersStack) return;
-  const q = state.search.trim().toLowerCase();
+  syncSummaryButtonVisibility();
 
+  const q = state.search.trim().toLowerCase();
   const filtered = state.orders.filter(o => {
     if (o.estado !== state.activeStatus) return false;
     if (!q) return true;
@@ -373,11 +598,17 @@ function renderOrders() {
   });
 
   if (els.ordersMeta) {
-    els.ordersMeta.textContent = `${filtered.length} en ${STATUS_LABELS[state.activeStatus] || state.activeStatus}`;
+    const suffix = state.summaryMode ? ' · prioridad antigüedad' : '';
+    els.ordersMeta.textContent = `${filtered.length} en ${STATUS_LABELS[state.activeStatus] || state.activeStatus}${suffix}`;
   }
 
   if (!filtered.length) {
     els.ordersStack.innerHTML = `<div class="empty-state glass">No hay pedidos en estado <strong>${escapeHtml(STATUS_LABELS[state.activeStatus] || state.activeStatus)}</strong>.</div>`;
+    return;
+  }
+
+  if (state.summaryMode && state.activeStatus !== 'entregado') {
+    renderSummaryOrders(filtered);
     return;
   }
 
@@ -398,7 +629,7 @@ function renderOrders() {
     const clubBoxHtml = order.club_sava
       ? `<div class="meta-box is-club">
           <span class="meta-label">★ Club Sava — Teléfono del miembro</span>
-          <span class="meta-value" data-copy-phone="${escapeHtml(clubPhone || order.cliente_telefono || '')}" style="cursor:pointer;" title="Tocá para copiar">
+          <span class="meta-value" data-copy-phone="${escapeHtml(clubPhone || order.cliente_telefono || '')}" style="cursor:pointer;">
             ${escapeHtml(clubPhone || order.cliente_telefono || 'No indicado')} 📋
           </span>
         </div>`
@@ -433,7 +664,7 @@ function renderOrders() {
               </div>
               <div class="meta-box">
                 <span class="meta-label">Teléfono cliente</span>
-                <span class="meta-value" data-copy-phone="${escapeHtml(order.cliente_telefono || '')}" style="cursor:pointer;" title="Tocá para copiar">
+                <span class="meta-value" data-copy-phone="${escapeHtml(order.cliente_telefono || '')}" style="cursor:pointer;">
                   ${escapeHtml(order.cliente_telefono || '-')} 📋
                 </span>
               </div>
@@ -470,7 +701,6 @@ function renderOrders() {
                   data-set-status-id="${escapeHtml(order.id)}"
                   data-target-status="${escapeHtml(prevStatus || '')}"
                   ${prevStatus ? '' : 'disabled'}
-                  title="Regresar a ${escapeHtml(prevStatus ? STATUS_LABELS[prevStatus] : '')}"
                 >
                   ← Anterior
                 </button>
@@ -500,8 +730,89 @@ function renderOrders() {
   }).join('');
 }
 
+function renderAnalytics() {
+  if (!els.analyticsView) return;
+  syncSummaryButtonVisibility();
+  if (els.ordersMeta) els.ordersMeta.textContent = 'Análisis y resúmenes inteligentes';
+
+  const sales = analyzeSales(state.orders);
+  const statusDist = analyzeStatusDistribution(state.orders);
+  const execTimes = analyzeExecutionTimes(state.orders, state.telemetry);
+  const rollbacks = analyzeRollbacks(state.orders, state.telemetry);
+  const payments = analyzePaymentMethods(state.orders);
+  const summaries = buildSmartSummaries(sales, statusDist, execTimes, rollbacks, payments);
+
+  const paymentsHtml = payments.length
+    ? payments.map(p => `<div class="analysis-row"><span>${escapeHtml(p.method)} (${p.count})</span><strong>${formatMoney(p.total)}</strong></div>`).join('')
+    : '<div class="analysis-row"><span>Sin datos de pago</span></div>';
+
+  const statusHtml = STATUS_ORDER.map(st =>
+    `<div class="analysis-row"><span>${escapeHtml(STATUS_LABELS[st])}</span><strong>${statusDist.counts[st]}</strong></div>`
+  ).join('');
+
+  els.analyticsView.innerHTML = `
+    <div class="analytics-grid">
+      <div class="kpi-card glass">
+        <span class="kpi-label">Ventas</span>
+        <span class="kpi-value">${formatMoney(sales.totalRevenue)}</span>
+        <span class="kpi-note">${sales.totalOrders} pedidos · prom ${formatMoney(sales.avgTicket)}</span>
+      </div>
+      <div class="kpi-card glass">
+        <span class="kpi-label">1er aviso WA</span>
+        <span class="kpi-value">${escapeHtml(formatDuration(execTimes.avgFirstNotice))}</span>
+        <span class="kpi-note">Desde ingreso del pedido</span>
+      </div>
+      <div class="kpi-card glass">
+        <span class="kpi-label">Entrega total</span>
+        <span class="kpi-value">${escapeHtml(formatDuration(execTimes.avgTotalDelivery))}</span>
+        <span class="kpi-note">Nuevo → Entregado</span>
+      </div>
+      <div class="kpi-card glass">
+        <span class="kpi-label">Retrocesos</span>
+        <span class="kpi-value">${rollbacks.count}</span>
+        <span class="kpi-note">${rollbacks.rate.toFixed(1)}% de vueltas atrás</span>
+      </div>
+    </div>
+
+    <div class="analysis-section glass">
+      <div class="analysis-title">Resúmenes inteligentes</div>
+      ${summaries.map(s => `<p class="analysis-summary">• ${escapeHtml(s)}</p>`).join('')}
+    </div>
+
+    <div class="analysis-section glass">
+      <div class="analysis-title">Tiempos de ejecución</div>
+      <div class="analysis-row"><span>Ingreso → Preparando</span><strong>${escapeHtml(formatDuration(execTimes.avgToPrep))}</strong></div>
+      <div class="analysis-row"><span>Preparando → Listo</span><strong>${escapeHtml(formatDuration(execTimes.avgPrepToReady))}</strong></div>
+      <div class="analysis-row"><span>Ingreso → Entregado</span><strong>${escapeHtml(formatDuration(execTimes.avgTotalDelivery))}</strong></div>
+    </div>
+
+    <div class="analysis-section glass">
+      <div class="analysis-title">Análisis por estado</div>
+      ${statusHtml}
+    </div>
+
+    <div class="analysis-section glass">
+      <div class="analysis-title">Métodos de pago</div>
+      ${paymentsHtml}
+    </div>
+  `;
+}
+
+function renderActiveView() {
+  const isAnalytics = state.viewMode === 'analytics';
+  if (els.ordersToolbar) els.ordersToolbar.hidden = isAnalytics;
+  if (els.ordersStack) els.ordersStack.hidden = isAnalytics;
+  if (els.analyticsView) els.analyticsView.hidden = !isAnalytics;
+  if (els.btnNavAnalytics) els.btnNavAnalytics.classList.toggle('is-active', isAnalytics);
+
+  if (isAnalytics) renderAnalytics();
+  else renderOrders();
+}
+
 async function updateOrderStatus(orderId, targetStatus) {
   if (!targetStatus) return;
+  const prevOrder = state.orders.find(o => o.id === orderId);
+  const prevStatus = prevOrder?.estado || 'nuevo';
 
   const { error } = await sbClient
     .from('pedidos')
@@ -511,19 +822,21 @@ async function updateOrderStatus(orderId, targetStatus) {
   if (error) {
     console.error(error);
     showToast('No se pudo actualizar el estado');
-    renderOrders();
+    renderActiveView();
     return;
   }
+
+  if (prevOrder) recordStageTransition(prevOrder, prevStatus, targetStatus);
 
   state.orders = state.orders.map(o =>
     o.id === orderId ? { ...o, estado: targetStatus, aviso_enviado: false } : o
   );
   updateCounts();
-  renderOrders();
+  renderActiveView();
   showToast(`Pedido movido a ${STATUS_LABELS[targetStatus]}`);
 }
 
-// --- Gestos de deslizar / abrir píldoras ---
+// --- Gestos ---
 let swipeStartX = 0;
 let swipeStartY = 0;
 let swipeOrderId = null;
@@ -562,11 +875,8 @@ els.ordersStack?.addEventListener('click', e => {
   if (waBtn) {
     const order = state.orders.find(o => o.id === waBtn.dataset.waOrderId);
     if (!order) return;
-    if (Boolean(order.aviso_enviado)) {
-      openWaConfirmModal(order);
-    } else {
-      dispatchWaNotice(order);
-    }
+    if (Boolean(order.aviso_enviado)) openWaConfirmModal(order);
+    else dispatchWaNotice(order);
     return;
   }
 
@@ -586,7 +896,31 @@ els.ordersStack?.addEventListener('click', e => {
   }
 });
 
-// --- Eventos modal aviso duplicado ---
+// --- Eventos menú, modal y dock ---
+els.btnMenuToggle?.addEventListener('click', e => {
+  e.stopPropagation();
+  const isOpen = els.headerMenu?.classList.contains('is-open');
+  setMenuOpen(!isOpen);
+});
+
+document.addEventListener('click', e => {
+  if (!els.headerMenu?.classList.contains('is-open')) return;
+  if (!e.target.closest('#headerMenu') && !e.target.closest('#btnMenuToggle')) {
+    setMenuOpen(false);
+  }
+});
+
+els.btnNavAnalytics?.addEventListener('click', () => {
+  state.viewMode = state.viewMode === 'analytics' ? 'orders' : 'analytics';
+  setMenuOpen(false);
+  renderActiveView();
+});
+
+els.btnSummaryView?.addEventListener('click', () => {
+  state.summaryMode = !state.summaryMode;
+  renderOrders();
+});
+
 els.btnCancelWaResend?.addEventListener('click', closeWaConfirmModal);
 els.modalBackdrop?.addEventListener('click', closeWaConfirmModal);
 els.btnConfirmWaResend?.addEventListener('click', () => {
@@ -595,12 +929,12 @@ els.btnConfirmWaResend?.addEventListener('click', () => {
   if (order) dispatchWaNotice(order);
 });
 
-// --- Eventos de interfaz ---
 els.dockBtns.forEach(btn => {
   btn.addEventListener('click', () => {
+    state.viewMode = 'orders';
     state.activeStatus = btn.dataset.status;
     els.dockBtns.forEach(b => b.classList.toggle('is-active', b === btn));
-    renderOrders();
+    renderActiveView();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 });
@@ -613,6 +947,7 @@ els.searchInput?.addEventListener('input', e => {
 els.btnToggleTheme?.addEventListener('click', () => {
   const isLight = document.documentElement.getAttribute('data-theme') === 'light';
   applyTheme(isLight ? 'dark' : 'light');
+  setMenuOpen(false);
 });
 
 els.btnRefresh?.addEventListener('click', async () => {
@@ -622,6 +957,7 @@ els.btnRefresh?.addEventListener('click', async () => {
 });
 
 els.btnLogout?.addEventListener('click', async () => {
+  setMenuOpen(false);
   if (state.realtimeChannel) {
     sbClient.removeChannel(state.realtimeChannel);
     state.realtimeChannel = null;
@@ -659,7 +995,6 @@ els.loginForm?.addEventListener('submit', async e => {
   subscribeRealtime();
 });
 
-// --- Arranque ---
 (async function init() {
   initTheme();
   const { data } = await sbClient.auth.getSession();
