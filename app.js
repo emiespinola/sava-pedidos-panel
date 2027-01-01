@@ -227,7 +227,7 @@ function filterOrdersByRange(orders, range, anchorDateStr) {
 
     if (range === 'week') {
       const start = new Date(anchor);
-      const day = (start.getDay() + 6) % 7; // lunes = 0
+      const day = (start.getDay() + 6) % 7;
       start.setDate(start.getDate() - day);
       start.setHours(0, 0, 0, 0);
       const end = new Date(start);
