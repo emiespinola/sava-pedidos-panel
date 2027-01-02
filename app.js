@@ -830,8 +830,24 @@ function printOrderTicket(order, type) {
     return;
   }
 
-  const discountRow = Number(order.descuento) > 0
+  const adjusted = hasAmountAdjustment(order);
+  const initialTotal = Number(order.total_original ?? order.total) || 0;
+  const currentTotal = Number(order.total) || 0;
+  const delta = currentTotal - initialTotal;
+  const deltaSign = delta >= 0 ? '+' : '-';
+
+  const discountRow = !adjusted && Number(order.descuento) > 0
     ? `<div class="print-item-main"><span>Descuento</span><span>-${formatMoney(order.descuento)}</span></div>`
+    : '';
+
+  const subtotalRow = adjusted
+    ? `<div class="print-item-main"><span>Ref. web (antes ajuste)</span><span>${formatMoney(initialTotal)}</span></div>
+       <div class="print-item-main"><span>Ajuste mostrador</span><span>${deltaSign}${formatMoney(Math.abs(delta))}</span></div>`
+    : `<div class="print-item-main"><span>Subtotal</span><span>${formatMoney(order.subtotal)}</span></div>`;
+
+  const adjustmentNoteHtml = adjusted
+    ? `<div class="print-divider"></div>
+       <div class="print-note">Nota: monto ajustado ${escapeHtml(state.config.nota_ajuste || DEFAULT_CONFIG.nota_ajuste)}.</div>`
     : '';
 
   const html = `
@@ -847,9 +863,10 @@ function printOrderTicket(order, type) {
       <div class="print-divider"></div>
       ${renderPrintItemsHtml(order.items, true)}
       <div class="print-divider"></div>
-      <div class="print-item-main"><span>Subtotal</span><span>${formatMoney(order.subtotal)}</span></div>
+      ${subtotalRow}
       ${discountRow}
-      <div class="print-item-main" style="font-size:15px;margin-top:4px;"><span>TOTAL</span><span>${formatMoney(order.total)}</span></div>
+      <div class="print-item-main" style="font-size:15px;margin-top:4px;"><span>TOTAL</span><span>${formatMoney(currentTotal)}</span></div>
+      ${adjustmentNoteHtml}
       <div class="print-divider"></div>
       <div class="print-footer">
         <div>${escapeHtml(STORE_INFO.address)}</div>
