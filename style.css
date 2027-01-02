@@ -600,19 +600,12 @@ textarea.input-field {
 
 .print-popover {
   position: absolute;
+  top: auto;
   right: 0;
-  bottom: calc(100% + 6px);
-  z-index: 85;
-  min-width: 196px;
-  border-radius: var(--r-md);
+  bottom: calc(100% + 8px);
+  z-index: 95;
+  min-width: 215px;
   padding: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  opacity: 0;
-  transform: translateY(6px) scale(0.96);
-  pointer-events: none;
-  transition: opacity 0.18s var(--ease-apple), transform 0.22s var(--ease-spring);
 }
 
 .print-popover.is-open {
