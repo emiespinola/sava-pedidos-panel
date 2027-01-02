@@ -10,6 +10,8 @@ const STORE_INFO = {
   instagram: '@carnessavaok'
 };
 
+const SUPPORT_WA_PHONE = '5491136580502';
+
 const STATUS_ORDER = ['nuevo', 'preparando', 'listo', 'en_camino', 'entregado'];
 const ALL_STATUSES = [...STATUS_ORDER, 'cancelado'];
 
@@ -758,6 +760,30 @@ function getPrevStatus(current) {
 }
 
 // --- Impresión de tickets ---
+function buildSupportWaUrl(order) {
+  const lines = [
+    `Hola ${STORE_INFO.name}, tuve un problema con mi pedido:`,
+    `Código: ${order.codigo || '-'}`,
+    `Cliente: ${order.cliente_nombre || '-'}`,
+    `Entrega: ${order.entrega || '-'}`,
+    `Pago: ${order.pago || '-'}`,
+    `Total: ${formatMoney(order.total)}`,
+    'Comentario: '
+  ];
+  return `https://wa.me/${SUPPORT_WA_PHONE}?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+
+function renderCustomerQrBlock(order) {
+  const waUrl = buildSupportWaUrl(order);
+  return `
+    <div class="print-divider"></div>
+    <div class="print-qr-box">
+      <div class="print-qr-copy">¿Tuviste algún problema con tu pedido? Escaneá acá y contactanos.</div>
+      <div class="print-qr-code" data-qr-url="${escapeHtml(waUrl)}"></div>
+    </div>
+  `;
+}
+
 function renderPrintItemsHtml(items, includeQty = true) {
   const list = Array.isArray(items) ? items : [];
   if (!list.length) return '<div class="print-item">Sin detalle de ítems</div>';
@@ -796,14 +822,35 @@ function triggerPrintHtml(html) {
   if (!els.printArea) return;
   els.printArea.innerHTML = html;
   els.printArea.setAttribute('aria-hidden', 'false');
+
+  const qrTargets = els.printArea.querySelectorAll('[data-qr-url]');
+  qrTargets.forEach(el => {
+    const url = el.getAttribute('data-qr-url');
+    el.innerHTML = '';
+    if (url && typeof window.QRCode === 'function') {
+      new window.QRCode(el, {
+        text: url,
+        width: 116,
+        height: 116,
+        correctLevel: window.QRCode.CorrectLevel.M
+      });
+    }
+  });
+
+  const cleanup = () => {
+    if (els.printArea) {
+      els.printArea.innerHTML = '';
+      els.printArea.setAttribute('aria-hidden', 'true');
+    }
+    window.removeEventListener('afterprint', cleanup);
+  };
+  window.addEventListener('afterprint', cleanup);
+
   requestAnimationFrame(() => {
-    window.print();
     setTimeout(() => {
-      if (els.printArea) {
-        els.printArea.innerHTML = '';
-        els.printArea.setAttribute('aria-hidden', 'true');
-      }
-    }, 500);
+      window.print();
+      setTimeout(cleanup, 1500);
+    }, 120);
   });
 }
 
@@ -873,6 +920,7 @@ function printOrderTicket(order, type) {
         <div>Tel/WA: ${escapeHtml(STORE_INFO.phone)}</div>
         <div>${escapeHtml(STORE_INFO.instagram)}</div>
       </div>
+      ${renderCustomerQrBlock(order)}
     </div>
   `;
   triggerPrintHtml(html);
