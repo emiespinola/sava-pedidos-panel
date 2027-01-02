@@ -3,6 +3,13 @@ const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_tZxKF30euHjKEkZqTgtvrA_9P_DvSJD
 const THEME_KEY = 'sava_panel_theme_v1';
 const TELEMETRY_KEY = 'sava_panel_telemetry_v1';
 
+const STORE_INFO = {
+  name: 'Carnes y Mariscos Sava',
+  address: 'Av. Perón 802, Muñiz',
+  phone: '11 3658-0502',
+  instagram: '@carnessavaok'
+};
+
 const STATUS_ORDER = ['nuevo', 'preparando', 'listo', 'en_camino', 'entregado'];
 const ALL_STATUSES = [...STATUS_ORDER, 'cancelado'];
 
@@ -64,6 +71,7 @@ const state = {
   summaryMode: false,
   search: '',
   openIds: new Set(),
+  openPrintMenuId: null,
   requestPaymentByOrder: new Set(),
   totalDraftByOrder: {},
   pendingWa: null,
@@ -94,6 +102,7 @@ const els = {
   liveBadge: document.getElementById('liveBadge'),
   ordersMeta: document.getElementById('ordersMeta'),
   btnSummaryView: document.getElementById('btnSummaryView'),
+  btnPrintSummary: document.getElementById('btnPrintSummary'),
   ordersToolbar: document.getElementById('ordersToolbar'),
   searchInput: document.getElementById('searchInput'),
   ordersStack: document.getElementById('ordersStack'),
@@ -106,7 +115,6 @@ const els = {
   countEntregado: document.getElementById('countEntregado'),
   countCancelado: document.getElementById('countCancelado'),
   modalBackdrop: document.getElementById('modalBackdrop'),
-  // Modal redactar / reenviar WhatsApp
   modalWaCompose: document.getElementById('modalWaCompose'),
   waComposeTitle: document.getElementById('waComposeTitle'),
   waComposeMeta: document.getElementById('waComposeMeta'),
@@ -114,13 +122,11 @@ const els = {
   waComposeText: document.getElementById('waComposeText'),
   btnCancelWaCompose: document.getElementById('btnCancelWaCompose'),
   btnSubmitWaCompose: document.getElementById('btnSubmitWaCompose'),
-  // Modal cancelar pedido
   modalCancelOrder: document.getElementById('modalCancelOrder'),
   cancelModalCopy: document.getElementById('cancelModalCopy'),
   cancelReasonInput: document.getElementById('cancelReasonInput'),
   cancelNotifyWaCheckbox: document.getElementById('cancelNotifyWaCheckbox'),
   btnCancelOrderModal: document.getElementById('btnCancelOrderModal'),
-  // Modal métodos de pago
   modalPaymentSettings: document.getElementById('modalPaymentSettings'),
   payAlias: document.getElementById('payAlias'),
   payCbu: document.getElementById('payCbu'),
@@ -128,11 +134,11 @@ const els = {
   payBank: document.getElementById('payBank'),
   payAdjustmentNote: document.getElementById('payAdjustmentNote'),
   btnCancelPayment: document.getElementById('btnCancelPayment'),
-  // Modal plantilla WhatsApp por defecto
   modalWaSettings: document.getElementById('modalWaSettings'),
   waGreetingInput: document.getElementById('waGreetingInput'),
   waDefaultMsgInput: document.getElementById('waDefaultMsgInput'),
   btnCancelWaSettings: document.getElementById('btnCancelWaSettings'),
+  printArea: document.getElementById('printArea'),
   toast: document.getElementById('toast')
 };
 
@@ -324,7 +330,6 @@ function analyzeSales(allOrders) {
   const cancellationRate = totalOrders ? (cancelledCount / totalOrders) * 100 : 0;
   const lostRevenue = cancelled.reduce((acc, o) => acc + (Number(o.total) || 0), 0);
 
-  // Clientes únicos y recompra (sobre entregados)
   const customerMap = {};
   delivered.forEach(o => {
     const key = normalizePhoneForWa(o.cliente_telefono) || String(o.cliente_nombre || '').trim().toLowerCase() || o.id;
@@ -335,7 +340,6 @@ function analyzeSales(allOrders) {
   const repeatRate = uniqueCustomers ? (repeatCustomers / uniqueCustomers) * 100 : 0;
   const avgRevenuePerCustomer = uniqueCustomers ? totalRevenue / uniqueCustomers : 0;
 
-  // Entrega: Envío vs Retiro (sobre entregados)
   let shippingCount = 0;
   let shippingRevenue = 0;
   let pickupCount = 0;
@@ -352,7 +356,6 @@ function analyzeSales(allOrders) {
     }
   });
 
-  // Top productos (sobre entregados)
   const productMap = {};
   delivered.forEach(o => {
     const list = Array.isArray(o.items) ? o.items : [];
@@ -487,7 +490,7 @@ function showToast(msg) {
   if (state.toastTimer) clearTimeout(state.toastTimer);
   state.toastTimer = setTimeout(() => {
     els.toast?.classList.remove('is-open');
-  }, 2400);
+  }, 2200);
 }
 
 function playNewOrderChime() {
@@ -593,12 +596,11 @@ function buildWaStatusMessage(order, requestPayment = false, statusOverride = nu
       const lines = [
         isShipping
           ? `${greeting} Tu pedido ${code} ya está listo y armado. Enseguida sale para envío.`
-          : `${greeting} Tu pedido ${code} ya está listo para retirar por Av. Perón 802, Muñiz.`
+          : `${greeting} Tu pedido ${code} ya está listo para retirar por ${STORE_INFO.address}.`
       ];
 
-      // Si hubo cambio de monto, se notifica siempre (se pida o no el pago)
       if (hasAmountAdjustment(order)) {
-        const original = Number(order.total_original ?? order.subtotal ?? order.total) || 0;
+        const original = Number(order.total_original ?? order.total) || 0;
         lines.push('');
         lines.push(`Nota: el monto se actualizó de ${formatMoney(original)} a ${formatMoney(order.total)} ${adjustReason}.`);
       }
@@ -617,9 +619,9 @@ function buildWaStatusMessage(order, requestPayment = false, statusOverride = nu
     case 'en_camino':
       return isShipping
         ? `${greeting} Tu pedido ${code} ya salió en camino hacia tu domicilio.`
-        : `${greeting} ¡Te estamos esperando! Tu pedido ${code} sigue listo para retirar por Av. Perón 802, Muñiz.`;
+        : `${greeting} ¡Te estamos esperando! Tu pedido ${code} sigue listo para retirar por ${STORE_INFO.address}.`;
     case 'entregado':
-      return `${greeting} Confirmamos la entrega de tu pedido ${code}. ¡Gracias por elegir Carnes y Mariscos Sava!`;
+      return `${greeting} Confirmamos la entrega de tu pedido ${code}. ¡Gracias por elegir ${STORE_INFO.name}!`;
     case 'cancelado': {
       const motivo = String(order.motivo_cancelacion || '').trim();
       const extra = motivo ? ` Motivo: ${motivo}.` : '';
@@ -753,6 +755,151 @@ function getPrevStatus(current) {
   const idx = STATUS_ORDER.indexOf(current);
   if (idx <= 0) return null;
   return STATUS_ORDER[idx - 1];
+}
+
+// --- Impresión de tickets ---
+function renderPrintItemsHtml(items, includeQty = true) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return '<div class="print-item">Sin detalle de ítems</div>';
+
+  return list.map(it => {
+    const isCombo = it.tipo_venta === 'combo' || String(it.categoria || '').toLowerCase() === 'combos';
+    const qtyNum = Number(it.cantidad) || 0;
+    const qtyText = isCombo
+      ? `${qtyNum} combo${qtyNum > 1 ? 's' : ''}`
+      : (it.tipo_venta === 'peso' ? `${qtyNum} kg` : `${qtyNum} un`);
+
+    const compsHtml = isCombo && Array.isArray(it.components) && it.components.length
+      ? `<div class="print-sub">${it.components.map(c => {
+        const u = c.tipo_venta === 'peso' ? `${c.cantidad} kg` : `${c.cantidad} un`;
+        const noteC = c.nota_item ? ` (${c.nota_item})` : '';
+        return `• ${escapeHtml(u)} ${escapeHtml(c.nombre)}${escapeHtml(noteC)}`;
+      }).join('<br>')}</div>`
+      : '';
+
+    const noteHtml = it.nota ? `<div class="print-sub">Nota: ${escapeHtml(it.nota)}</div>` : '';
+
+    return `
+      <div class="print-item">
+        <div class="print-item-main">
+          <span>${escapeHtml(it.nombre)}</span>
+          ${includeQty ? `<span>${escapeHtml(qtyText)}</span>` : ''}
+        </div>
+        ${compsHtml}
+        ${noteHtml}
+      </div>
+    `;
+  }).join('');
+}
+
+function triggerPrintHtml(html) {
+  if (!els.printArea) return;
+  els.printArea.innerHTML = html;
+  els.printArea.setAttribute('aria-hidden', 'false');
+  requestAnimationFrame(() => {
+    window.print();
+    setTimeout(() => {
+      if (els.printArea) {
+        els.printArea.innerHTML = '';
+        els.printArea.setAttribute('aria-hidden', 'true');
+      }
+    }, 500);
+  });
+}
+
+function printOrderTicket(order, type) {
+  if (!order) return;
+  const hour = formatHour(order.creado_en);
+  const delivery = order.entrega || '-';
+  const payment = order.pago || '-';
+
+  if (type === 'internal') {
+    const html = `
+      <div class="print-ticket">
+        <div class="print-meta">TICKET INTERNO · ${escapeHtml(STATUS_LABELS[order.estado] || order.estado)}</div>
+        <div class="print-code-big">${escapeHtml(order.codigo || '-')}</div>
+        <div class="print-meta">Hora: ${escapeHtml(hour)} hs · ${escapeHtml(delivery)}</div>
+        <div class="print-client-big">${escapeHtml(order.cliente_nombre || 'Cliente')}</div>
+        <div class="print-divider"></div>
+        ${renderPrintItemsHtml(order.items, true)}
+        <div class="print-divider"></div>
+        <div class="print-footer">PREPARACIÓN MOSTRADOR</div>
+      </div>
+    `;
+    triggerPrintHtml(html);
+    return;
+  }
+
+  const discountRow = Number(order.descuento) > 0
+    ? `<div class="print-item-main"><span>Descuento</span><span>-${formatMoney(order.descuento)}</span></div>`
+    : '';
+
+  const html = `
+    <div class="print-ticket">
+      <div class="print-footer" style="margin-top:0;font-weight:800;font-size:14px;">${escapeHtml(STORE_INFO.name)}</div>
+      <div class="print-divider"></div>
+      <div class="print-code-big">${escapeHtml(order.codigo || '-')}</div>
+      <div class="print-meta">Hora: ${escapeHtml(hour)} hs</div>
+      <div class="print-client-big">${escapeHtml(order.cliente_nombre || 'Cliente')}</div>
+      <div class="print-meta">Tel: ${escapeHtml(order.cliente_telefono || '-')}</div>
+      <div class="print-meta">Entrega: ${escapeHtml(delivery)}</div>
+      <div class="print-meta">Pago: ${escapeHtml(payment)}</div>
+      <div class="print-divider"></div>
+      ${renderPrintItemsHtml(order.items, true)}
+      <div class="print-divider"></div>
+      <div class="print-item-main"><span>Subtotal</span><span>${formatMoney(order.subtotal)}</span></div>
+      ${discountRow}
+      <div class="print-item-main" style="font-size:15px;margin-top:4px;"><span>TOTAL</span><span>${formatMoney(order.total)}</span></div>
+      <div class="print-divider"></div>
+      <div class="print-footer">
+        <div>${escapeHtml(STORE_INFO.address)}</div>
+        <div>Tel/WA: ${escapeHtml(STORE_INFO.phone)}</div>
+        <div>${escapeHtml(STORE_INFO.instagram)}</div>
+      </div>
+    </div>
+  `;
+  triggerPrintHtml(html);
+}
+
+function getFilteredOrdersForCurrentStatus() {
+  const q = state.search.trim().toLowerCase();
+  return state.orders.filter(o => {
+    if (o.estado !== state.activeStatus) return false;
+    if (!q) return true;
+    const hay = `${o.codigo || ''} ${o.cliente_nombre || ''} ${o.cliente_telefono || ''} ${o.club_sava_telefono || ''} ${o.entrega || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+function printSummaryInternalTicket() {
+  const filtered = getFilteredOrdersForCurrentStatus();
+  if (!filtered.length) {
+    showToast('No hay pedidos para imprimir en este estado');
+    return;
+  }
+
+  const oldestFirst = [...filtered].sort((a, b) => new Date(a.creado_en || 0) - new Date(b.creado_en || 0));
+  const statusLabel = STATUS_LABELS[state.activeStatus] || state.activeStatus;
+
+  const blocks = oldestFirst.map(order => `
+    <div class="print-summary-block">
+      <div class="print-code-big">${escapeHtml(order.codigo || '-')}</div>
+      <div class="print-meta">Hora: ${escapeHtml(formatHour(order.creado_en))} hs</div>
+      <div class="print-client-big">${escapeHtml(order.cliente_nombre || 'Cliente')}</div>
+      <div class="print-meta" style="margin-bottom:6px;">Entrega: ${escapeHtml(order.entrega || '-')}</div>
+      ${renderPrintItemsHtml(order.items, true)}
+    </div>
+  `).join('');
+
+  const html = `
+    <div class="print-ticket">
+      <div class="print-meta">RESUMEN INTERNO · ${escapeHtml(statusLabel.toUpperCase())} (${oldestFirst.length})</div>
+      <div class="print-divider"></div>
+      ${blocks}
+      <div class="print-footer">ORDEN POR ANTIGÜEDAD</div>
+    </div>
+  `;
+  triggerPrintHtml(html);
 }
 
 // --- Menú y tema ---
@@ -937,13 +1084,19 @@ function renderOrderItemsHtml(order) {
 }
 
 function syncSummaryButtonVisibility() {
-  if (!els.btnSummaryView) return;
   const supportsSummary = state.viewMode === 'orders'
     && !['entregado', 'cancelado'].includes(state.activeStatus);
-  els.btnSummaryView.hidden = !supportsSummary;
-  if (!supportsSummary) state.summaryMode = false;
-  els.btnSummaryView.classList.toggle('is-active', state.summaryMode);
-  els.btnSummaryView.textContent = state.summaryMode ? 'Vista normal' : 'Vista resumida';
+
+  if (els.btnSummaryView) {
+    els.btnSummaryView.hidden = !supportsSummary;
+    if (!supportsSummary) state.summaryMode = false;
+    els.btnSummaryView.classList.toggle('is-active', state.summaryMode);
+    els.btnSummaryView.textContent = state.summaryMode ? 'Vista normal' : 'Vista resumida';
+  }
+
+  if (els.btnPrintSummary) {
+    els.btnPrintSummary.hidden = state.viewMode !== 'orders';
+  }
 }
 
 function renderSummaryOrders(filtered) {
@@ -976,13 +1129,7 @@ function renderOrders() {
   if (!els.ordersStack) return;
   syncSummaryButtonVisibility();
 
-  const q = state.search.trim().toLowerCase();
-  const filtered = state.orders.filter(o => {
-    if (o.estado !== state.activeStatus) return false;
-    if (!q) return true;
-    const hay = `${o.codigo || ''} ${o.cliente_nombre || ''} ${o.cliente_telefono || ''} ${o.club_sava_telefono || ''} ${o.entrega || ''}`.toLowerCase();
-    return hay.includes(q);
-  });
+  const filtered = getFilteredOrdersForCurrentStatus();
 
   if (els.ordersMeta) {
     const suffix = state.summaryMode ? ' · prioridad antigüedad' : '';
@@ -1001,6 +1148,7 @@ function renderOrders() {
 
   els.ordersStack.innerHTML = filtered.map(order => {
     const isOpen = state.openIds.has(order.id);
+    const isPrintOpen = state.openPrintMenuId === order.id;
     const isCancelled = order.estado === 'cancelado';
     const nextStatus = isCancelled ? null : getNextStatus(order.estado);
     const prevStatus = isCancelled ? 'nuevo' : getPrevStatus(order.estado);
@@ -1009,8 +1157,6 @@ function renderOrders() {
     const isShipping = String(order.entrega || '').toLowerCase().includes('envío')
       || String(order.entrega || '').toLowerCase().includes('envio');
 
-    // En 'nuevo': no permitir avanzar a 'preparando' sin haber avisado antes
-    // (si retrocedió, aviso_nuevo o aviso_preparando ya quedó true, así que se habilita)
     const mustNotifyBeforePrep = order.estado === 'nuevo'
       && !Boolean(order.aviso_nuevo)
       && !Boolean(order.aviso_preparando);
@@ -1079,6 +1225,29 @@ function renderOrders() {
       ? (waAlreadySent ? 'is-sent' : 'is-cancel')
       : (waAlreadySent ? 'is-sent' : (showRequestPay && reqPayChecked ? 'is-pay' : ''));
 
+    const printDropdownHtml = `
+      <div class="print-dropdown">
+        <button
+          type="button"
+          class="btn-secondary"
+          data-toggle-print="${escapeHtml(order.id)}"
+          aria-expanded="${isPrintOpen}"
+        >
+          Imprimir ▾
+        </button>
+        <div class="menu-popover glass print-popover ${isPrintOpen ? 'is-open' : ''}" role="menu">
+          <button type="button" class="menu-item-btn" role="menuitem" data-print-order="${escapeHtml(order.id)}" data-print-type="internal">
+            <span>Ticket interno</span>
+            <span class="count-meta">Cocina</span>
+          </button>
+          <button type="button" class="menu-item-btn" role="menuitem" data-print-order="${escapeHtml(order.id)}" data-print-type="customer">
+            <span>Ticket cliente</span>
+            <span class="count-meta">Bolsa</span>
+          </button>
+        </div>
+      </div>
+    `;
+
     const actionsHtml = isCancelled
       ? `<div class="order-actions">
           <div class="order-state-row">
@@ -1098,6 +1267,9 @@ function renderOrders() {
             >
               ${escapeHtml(waLabel)}
             </button>
+          </div>
+          <div class="order-aux-row" style="grid-template-columns: 1fr;">
+            ${printDropdownHtml}
           </div>
         </div>`
       : `<div class="order-actions">
@@ -1131,6 +1303,7 @@ function renderOrders() {
             >
               ${escapeHtml(waLabel)}
             </button>
+            ${printDropdownHtml}
             <button
               type="button"
               class="btn-cancel"
@@ -1431,6 +1604,7 @@ async function updateOrderStatus(orderId, targetStatus) {
 
   if (prevOrder) recordStageTransition(prevOrder, prevStatus, targetStatus);
   state.requestPaymentByOrder.delete(orderId);
+  state.openPrintMenuId = null;
 
   state.orders = state.orders.map(o => (o.id === orderId ? { ...o, ...patch } : o));
   updateCounts();
@@ -1462,6 +1636,7 @@ async function cancelOrder(orderId, reason, notifyWa) {
   const updatedOrder = { ...order, ...patch };
   state.orders = state.orders.map(o => (o.id === orderId ? updatedOrder : o));
   state.requestPaymentByOrder.delete(orderId);
+  state.openPrintMenuId = null;
   updateCounts();
   renderActiveView();
   showToast(`Pedido ${order.codigo} cancelado`);
@@ -1519,6 +1694,25 @@ els.ordersStack?.addEventListener('change', e => {
 });
 
 els.ordersStack?.addEventListener('click', e => {
+  const printOption = e.target.closest('[data-print-order]');
+  if (printOption) {
+    const order = state.orders.find(o => o.id === printOption.dataset.printOrder);
+    const type = printOption.dataset.printType || 'internal';
+    state.openPrintMenuId = null;
+    renderOrders();
+    if (order) printOrderTicket(order, type);
+    return;
+  }
+
+  const togglePrintBtn = e.target.closest('[data-toggle-print]');
+  if (togglePrintBtn) {
+    e.stopPropagation();
+    const id = togglePrintBtn.dataset.togglePrint;
+    state.openPrintMenuId = state.openPrintMenuId === id ? null : id;
+    renderOrders();
+    return;
+  }
+
   const stepBtn = e.target.closest('[data-qty-order]');
   if (stepBtn) {
     const id = stepBtn.dataset.qtyOrder;
@@ -1607,9 +1801,14 @@ els.btnMenuToggle?.addEventListener('click', e => {
 });
 
 document.addEventListener('click', e => {
-  if (!els.headerMenu?.classList.contains('is-open')) return;
-  if (!e.target.closest('#headerMenu') && !e.target.closest('#btnMenuToggle')) {
-    setMenuOpen(false);
+  if (els.headerMenu?.classList.contains('is-open')) {
+    if (!e.target.closest('#headerMenu') && !e.target.closest('#btnMenuToggle')) {
+      setMenuOpen(false);
+    }
+  }
+  if (state.openPrintMenuId && !e.target.closest('.print-dropdown')) {
+    state.openPrintMenuId = null;
+    renderOrders();
   }
 });
 
@@ -1685,10 +1884,15 @@ els.btnSummaryView?.addEventListener('click', () => {
   renderOrders();
 });
 
+els.btnPrintSummary?.addEventListener('click', () => {
+  printSummaryInternalTicket();
+});
+
 els.dockBtns.forEach(btn => {
   btn.addEventListener('click', () => {
     state.viewMode = 'orders';
     state.activeStatus = btn.dataset.status;
+    state.openPrintMenuId = null;
     els.dockBtns.forEach(b => b.classList.toggle('is-active', b === btn));
     renderActiveView();
     window.scrollTo({ top: 0, behavior: 'smooth' });
