@@ -912,6 +912,36 @@ textarea.input-field {
   font-style: italic;
 }
 
+.print-qr-box {
+  margin-top: 10px;
+  text-align: center;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.print-qr-copy {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  margin-bottom: 6px;
+}
+
+.print-qr-code {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  background: #ffffff;
+  border: 1px solid #000000;
+}
+
+.print-qr-code img,
+.print-qr-code canvas {
+  display: block;
+  width: 116px;
+  height: 116px;
+}
+
 @media (min-width: 860px) {
   .panel-shell { max-width: 920px; padding: 14px 24px 118px; }
   .brand-title { font-size: 1.15rem; }
