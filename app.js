@@ -1238,11 +1238,9 @@ function renderOrders() {
         <div class="menu-popover glass print-popover ${isPrintOpen ? 'is-open' : ''}" role="menu">
           <button type="button" class="menu-item-btn" role="menuitem" data-print-order="${escapeHtml(order.id)}" data-print-type="internal">
             <span>Ticket interno</span>
-            <span class="count-meta">Cocina</span>
           </button>
           <button type="button" class="menu-item-btn" role="menuitem" data-print-order="${escapeHtml(order.id)}" data-print-type="customer">
             <span>Ticket cliente</span>
-            <span class="count-meta">Bolsa</span>
           </button>
         </div>
       </div>
@@ -1696,8 +1694,12 @@ els.ordersStack?.addEventListener('change', e => {
 els.ordersStack?.addEventListener('click', e => {
   const printOption = e.target.closest('[data-print-order]');
   if (printOption) {
-    const order = state.orders.find(o => o.id === printOption.dataset.printOrder);
-    const type = printOption.dataset.printType || 'internal';
+    e.preventDefault();
+    e.stopPropagation();
+    const orderId = printOption.getAttribute('data-print-order');
+    const rawType = printOption.getAttribute('data-print-type');
+    const type = rawType === 'customer' ? 'customer' : 'internal';
+    const order = state.orders.find(o => String(o.id) === String(orderId));
     state.openPrintMenuId = null;
     renderOrders();
     if (order) printOrderTicket(order, type);
