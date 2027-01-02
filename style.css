@@ -905,6 +905,13 @@ textarea.input-field {
   border-bottom: 1px dashed #000000;
 }
 
+.print-note {
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: left;
+  font-style: italic;
+}
+
 @media (min-width: 860px) {
   .panel-shell { max-width: 920px; padding: 14px 24px 118px; }
   .brand-title { font-size: 1.15rem; }
